@@ -9,6 +9,7 @@ jest.mock('../../../src/apdu/ota/keyRotation', () => ({
 
 const mockedRotateKey = rotateKey as jest.MockedFunction<typeof rotateKey>;
 const SSD_AID = 'A000000151535041';
+const MAIN_AID_PRO = '436f6f6c57616c6c657450524f'; // CoolWalletPRO
 
 const mockTransport = (cardType: CardType, respond: () => Promise<string>) =>
   ({ cardType, request: jest.fn(respond) } as unknown as Transport);
@@ -70,5 +71,24 @@ describe.each([
     });
     await expect(update(params(transport))).rejects.toThrow('SE Update Failed');
     expect(mockedRotateKey).not.toHaveBeenCalled();
+  });
+
+  // The rotation leaves a security domain selected; a GET SE VERSION sent there fails, reads as 0 and skips the backup
+  it('selects the main applet again after the key rotation, before the backup reads the SE version', async () => {
+    mockedRotateKey.mockResolvedValue(undefined);
+    const transport = mockTransport(CardType.Pro, async () => '9000');
+
+    await expect(update(params(transport))).rejects.toThrow();
+
+    const commands = (transport.request as jest.Mock).mock.calls.map(([command, data]: [string, string]) => ({
+      claIns: command.slice(4, 8).toUpperCase(),
+      data: (data ?? '').slice(0, -2).toUpperCase(),
+    }));
+    const selectMainApplet = commands.findIndex(
+      ({ claIns, data }) => claIns === '00A4' && data === MAIN_AID_PRO.toUpperCase()
+    );
+    const getSeVersion = commands.findIndex(({ claIns }) => claIns === '8052');
+    expect(selectMainApplet).toBeGreaterThanOrEqual(0);
+    expect(getSeVersion).toBeGreaterThan(selectMainApplet);
   });
 });
