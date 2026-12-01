@@ -200,6 +200,11 @@ const performKeyRotation = async (
     progressCallback: (completed, total) => progressCallback(Math.floor((upTo * completed) / total)),
   });
   console.debug(`performKeyRotation done, rotated: ${rotated}`);
+
+  // Reading the key information leaves a security domain selected. The backup that follows talks to
+  // the main applet without selecting it, so its SE version query would fail, read as version 0 and
+  // skip the backup: the wallet would be lost when the applet is deleted.
+  await selectApplet(transport, getMainAppletAid(transport.cardType));
 };
 
 interface UpdateSeParams {
