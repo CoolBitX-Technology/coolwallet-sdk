@@ -20,6 +20,8 @@ jobs:
   check_and_publish_npm_packages:
 
     runs-on: ubuntu-latest
+    # npm trusted publishing is bound to this environment, which only master can deploy to.
+    environment: npm-publish
 
     steps:
     - name: checkout
