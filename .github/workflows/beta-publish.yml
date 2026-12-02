@@ -2,7 +2,7 @@ name: Check and publish npm packages
 
 on:
   push:
-    branches: [ master, stg*, hotfix*, beta ]
+    branches: [ master ]
 
 permissions:
   contents: read
