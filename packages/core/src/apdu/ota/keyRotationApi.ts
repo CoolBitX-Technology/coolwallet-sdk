@@ -24,8 +24,7 @@ interface KeyRotationApiParams {
   baseUrl?: string;
 }
 
-// After one of these the flow is closed: read the key information again and create a new flow,
-// or stop for 40916 and 50310. Never retry automatically (docs section 1.4).
+// After one of these the flow is closed: create a new flow, or stop for 40916 and 50310. Never retry automatically (docs section 1.4).
 const FLOW_FATAL_CODES = new Set([
   '40310',
   '40311',
@@ -62,7 +61,7 @@ export class KeyRotationAPIError extends SDKError {
     this.retryAfter = body.retryAfter;
   }
 
-  // The flow cannot continue; it needs a new flow from freshly read key information, or none at all
+  // The flow cannot continue; it needs a new flow, or none at all
   get isFlowFatal(): boolean {
     return FLOW_FATAL_CODES.has(this.code);
   }
@@ -128,14 +127,12 @@ const post = async <T>(
 const flowPath = (flowId: string) => `/flows/${encodeURIComponent(flowId)}`;
 
 /**
- * Create a key rotation flow from key information just read from the card (getKeyInfo).
- * The flow expires in 5 minutes; creating another one for the card replaces it.
+ * Create a key rotation flow for the card. Only the card id is sent: the API finds out which keys
+ * the card has during the flow. The flow expires in 5 minutes; creating another one for the card
+ * replaces it.
  */
-export const createKeyRotationFlow = (
-  params: KeyRotationApiParams,
-  ssdKeyInfo: string,
-  isdKeyInfo: string
-): Promise<KeyRotationFlow> => post(createKeyRotationFlow.name, params, '/flows', { ssdKeyInfo, isdKeyInfo });
+export const createKeyRotationFlow = (params: KeyRotationApiParams): Promise<KeyRotationFlow> =>
+  post(createKeyRotationFlow.name, params, '/flows');
 
 /**
  * Start the next session and get its first command. Called again while a session is open,

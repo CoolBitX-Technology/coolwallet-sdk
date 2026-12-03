@@ -43,12 +43,14 @@ const mockApi = (status = 200, body: unknown = {}) => {
 };
 
 describe('key rotation API requests', () => {
-  it('creates a flow with the key information', async () => {
+  it('creates a flow with the card id only', async () => {
     const flow = { flowId: 'f1', expiresAt: '', sessions: [], next: { domain: 'ssd' } };
     const { callAPI, params, sentPayload } = mockApi(200, flow);
-    await expect(createKeyRotationFlow(params, 'E0019000', 'E0029000')).resolves.toEqual(flow);
+    await expect(createKeyRotationFlow(params)).resolves.toEqual(flow);
     expect(callAPI.mock.calls[0][0]).toBe(`${BASE}/flows`);
-    expect(sentPayload()).toMatchObject({ cwid: CARD_ID, ssdKeyInfo: 'E0019000', isdKeyInfo: 'E0029000' });
+    const payload = sentPayload();
+    expect(payload.cwid).toBe(CARD_ID);
+    expect(Object.keys(payload).sort()).toEqual(['cwid', 'exp', 'iat']);
   });
 
   it('starts a session', async () => {

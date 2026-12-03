@@ -178,8 +178,8 @@ const performApiChallenge = async (
 
 /**
  * Rotate the keys of a Pro card before its firmware is replaced: the bundled Pro firmware is signed
- * with the new token key, which a card accepts only after rotation. A card already rotated only has
- * its key information read. Runs before the register data backup, so a failed rotation leaves
+ * with the new token key, which a card accepts only after rotation. A card already rotated still runs
+ * a flow, in which the API finds nothing to rotate. Runs before the register data backup, so a failed rotation leaves
  * nothing to recover. Reports progress from 0 up to `upTo`.
  */
 const performKeyRotation = async (
@@ -192,14 +192,14 @@ const performKeyRotation = async (
 ): Promise<void> => {
   if (transport.cardType !== CardType.Pro) return;
   console.debug('performKeyRotation start');
-  const rotated = await rotateKey({
+  await rotateKey({
     transport,
     cardId,
     apiSecret,
     callAPI,
     progressCallback: (completed, total) => progressCallback(Math.floor((upTo * completed) / total)),
   });
-  console.debug(`performKeyRotation done, rotated: ${rotated}`);
+  console.debug('performKeyRotation done');
 };
 
 interface UpdateSeParams {

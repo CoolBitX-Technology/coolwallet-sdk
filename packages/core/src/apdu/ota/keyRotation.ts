@@ -65,6 +65,7 @@ export const transmitApdu = async (transport: Transport, apdu: string): Promise<
  * Read the key version numbers from a key information template:
  * E0 L { C0 L keyId KVN keyType keyLength ... }. The KVN is the second byte of each C0 entry,
  * in both the basic and the extended key information format.
+ * Not usable through the MCU for now: the template cannot be read there, see getKeyInfo.
  * @param data GET DATA response without the status word, hex
  */
 export const parseKeyVersions = (data: string): number[] => {
@@ -123,10 +124,11 @@ const readDomainKeyInfo = async (
 };
 
 /**
- * Read the key information of the SSD and the ISD, used to create a key rotation flow, and tell
- * whether each domain still has its original keys.
- * Read it again for every flow, on the same connection as the card id sent with it: the backend
- * does not check that the key information belongs to that card.
+ * Read the key information of the SSD and the ISD and tell whether each domain still has its
+ * original keys.
+ * Not usable through the MCU for now, so the update flow does not call it: the MCU sends a command
+ * without data (GET DATA 80CA00E0) in the extended format, which the security domains reject
+ * with 6700. It works only on a transport that sends the command as a short APDU.
  * @param transport
  */
 export const getKeyInfo = async (transport: Transport): Promise<KeyInfo> => {
@@ -175,25 +177,22 @@ interface RotateKeyParams extends KeyRotationApiParams {
  * (cp-ota-api-v2 docs/key-rotation-api.md). Firmware signed with the new token key installs only
  * after this, and firmware signed with the old one only before it.
  *
- * Skips the API when neither domain has its issued keys left. Otherwise creates a flow from the key
- * information just read and relays each command between the API and the card until the flow is done.
+ * Creates a flow for the card and relays each command between the API and the card until the flow is
+ * done. The key information cannot be read through the MCU (see getKeyInfo), so the API finds out
+ * which keys the card has from its answers; a card already rotated still runs a flow.
  * cardId must be the id of the card on this transport.
  *
  * Never restarts on its own: the card locks after too many unfinished authentications, so after an
  * error the flow is cancelled and the error thrown, and starting again is up to the user.
  * A KeyRotationAPIError with code 40916 means the card used up its rotations: contact support.
- * @returns whether a flow ran
  */
-export const rotateKey = async ({ transport, progressCallback, ...api }: RotateKeyParams): Promise<boolean> => {
+export const rotateKey = async ({ transport, progressCallback, ...api }: RotateKeyParams): Promise<void> => {
   if (transport.cardType !== CardType.Pro) {
     throw new SDKError(rotateKey.name, `Key rotation is not supported for card type ${transport.cardType}`);
   }
 
-  const keyInfo = await getKeyInfo(transport);
-  if (!keyInfo.isNeedRotateSsdKey && !keyInfo.isNeedRotateIsdKey) return false;
-
   // Nothing has been sent to the card yet, and a new flow for the card replaces the previous one
-  const flow = await callWithResend(() => createKeyRotationFlow(api, keyInfo.ssdKeyInfo, keyInfo.isdKeyInfo));
+  const flow = await callWithResend(() => createKeyRotationFlow(api));
   const totalSessions = flow.sessions.length;
   let completedSessions = 0;
   try {
@@ -204,7 +203,7 @@ export const rotateKey = async ({ transport, progressCallback, ...api }: RotateK
       if (step.status === 'done') {
         completedSessions += 1;
         progressCallback?.(completedSessions, totalSessions);
-        if (step.flowState === 'DONE') return true;
+        if (step.flowState === 'DONE') return;
         step = await callWithResend(() => startKeyRotationSession(api, flow.flowId));
       } else {
         const { sessionId, select, step: stepNumber, apdu } = step;
@@ -223,7 +222,7 @@ export const rotateKey = async ({ transport, progressCallback, ...api }: RotateK
       }
     }
   } catch (e) {
-    // The flow cannot go on; a new one needs the key information read again.
+    // The flow cannot go on
     try {
       await cancelKeyRotationFlow(api, flow.flowId);
     } catch (cancelError) {

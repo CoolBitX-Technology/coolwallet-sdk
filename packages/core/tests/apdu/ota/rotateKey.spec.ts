@@ -12,7 +12,6 @@ jest.mock('../../../src/utils', () => ({
 const SSD_AID = 'A000000151535041';
 const SELECT_SSD = `00A4040008${SSD_AID}`;
 const SELECT_ISD = '00A4040008A000000151000000';
-const keyInfoOf = (kvn: string) => 'E012' + ['01', '02', '03'].map((keyId) => `C004${keyId}${kvn}8810`).join('');
 
 const INIT_UPDATE = '8050000008' + '11'.repeat(8) + '00';
 const EXT_AUTH = '8482110010' + '22'.repeat(16) + '00';
@@ -123,17 +122,14 @@ const fakeApi = (plan = PRO_PLAN, faults: Record<string, Fault[]> = {}) => {
 type Sent = { header: string; data: string };
 
 /**
- * A card that answers GET DATA with the key information of the selected domain, a 4-byte response to
- * the key rotation commands, and 9000 to anything else. `answers` overrides the response by header.
+ * A card that answers a 4-byte response to the key rotation commands and 9000 to anything else.
+ * `answers` overrides the response by header.
  */
 const fakeCard = ({
   cardType = CardType.Pro,
-  ssdKvn = '0A',
-  isdKvn = '01',
   answers = {},
-}: { cardType?: CardType; ssdKvn?: string; isdKvn?: string; answers?: Record<string, string | Error> } = {}) => {
+}: { cardType?: CardType; answers?: Record<string, string | Error> } = {}) => {
   const sent: Sent[] = [];
-  let selected = '';
   const transport = {
     cardType,
     request: jest.fn(async (command: string, data: string) => {
@@ -144,17 +140,11 @@ const fakeCard = ({
       const answer = answers[header];
       if (answer instanceof Error) throw answer;
       if (answer) return answer;
-      if (header.startsWith('00A4')) {
-        selected = body;
-        return '9000';
-      }
-      if (header === '80CA00E0') return keyInfoOf(selected === SSD_AID ? ssdKvn : isdKvn) + '9000';
       if (/^(8050|8482|84D8)/.test(header)) return 'CAFE' + header.slice(2, 4) + '009000';
       return '9000';
     }),
   } as unknown as Transport;
-  // The key rotation commands, after the two key information reads
-  const sessionCommands = () => sent.slice(4).map(({ header, data }) => header + data);
+  const sessionCommands = () => sent.map(({ header, data }) => header + data);
   return { transport, sent, sessionCommands };
 };
 
@@ -175,22 +165,22 @@ describe('rotateKey', () => {
     const api = fakeApi();
     const card = fakeCard();
     const progressCallback = jest.fn();
-    await expect(rotateKey({ ...params(card.transport, api.callAPI), progressCallback })).resolves.toBe(true);
+    await expect(rotateKey({ ...params(card.transport, api.callAPI), progressCallback })).resolves.toBeUndefined();
 
     // Each session: its SELECT, then its commands, nothing else in between
     const expected = PRO_PLAN.flatMap(({ select, apdus }) => [select, ...apdus].map(apduWithoutLengths));
     expect(card.sessionCommands()).toEqual(expected);
-    expect(card.sent.map(({ header }) => header)).not.toContain('7F800000'); // no SE power off
+    const headers = card.sent.map(({ header }) => header);
+    expect(headers).not.toContain('7F800000'); // no SE power off
+    expect(headers).not.toContain('80CA00E0'); // the MCU cannot read the key information
 
     expect(api.endpoints()).toEqual([
       'flows',
       ...PRO_PLAN.flatMap(({ apdus }) => ['sessions', ...apdus.map(() => 'responses')]),
     ]);
-    expect(api.calls[0].payload).toMatchObject({
-      cwid: 'CWP600000',
-      ssdKeyInfo: keyInfoOf('0A') + '9000',
-      isdKeyInfo: keyInfoOf('01') + '9000',
-    });
+    // Only the card id: the API finds out the keys itself
+    expect(api.calls[0].payload.cwid).toBe('CWP600000');
+    expect(Object.keys(api.calls[0].payload).sort()).toEqual(['cwid', 'exp', 'iat']);
     expect(api.submitted[0]).toEqual({ step: 0, response: 'CAFE50009000' });
     expect(progressCallback.mock.calls).toEqual([
       [1, 4],
@@ -200,19 +190,14 @@ describe('rotateKey', () => {
     ]);
   });
 
-  it('skips the API when both keys are already rotated', async () => {
-    const api = fakeApi();
-    const card = fakeCard({ ssdKvn: '0B', isdKvn: '02' });
-    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBe(false);
-    expect(api.callAPI).not.toHaveBeenCalled();
-    expect(card.sent).toHaveLength(4); // the two key information reads
-  });
-
-  it('runs a flow when only one key is left', async () => {
-    const api = fakeApi(PRO_PLAN.slice(1));
-    const card = fakeCard({ ssdKvn: '0B', isdKvn: '01' });
-    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBe(true);
-    expect(api.calls[0].payload).toMatchObject({ ssdKeyInfo: keyInfoOf('0B') + '9000' });
+  it('runs whatever plan the API gives, such as the sessions of a card already rotated', async () => {
+    const plan = PRO_PLAN.slice(2); // authentication only
+    const api = fakeApi(plan);
+    const card = fakeCard();
+    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBeUndefined();
+    expect(card.sessionCommands()).toEqual(
+      plan.flatMap(({ select, apdus }) => [select, ...apdus].map(apduWithoutLengths))
+    );
   });
 
   it('rejects other card types before touching the card', async () => {
@@ -227,7 +212,7 @@ describe('rotateKey', () => {
       responses: [{ status: 409, body: { error: { code: '40913', message: 'busy', retryAfter: 1 } } }],
     });
     const card = fakeCard();
-    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBe(true);
+    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBeUndefined();
     expect(card.sessionCommands().filter((c) => c === apduWithoutLengths(INIT_UPDATE))).toHaveLength(4);
     expect(api.endpoints().filter((e) => e === 'responses')).toHaveLength(11 + 1);
   });
@@ -238,7 +223,7 @@ describe('rotateKey', () => {
   ])('resends %s without sending the command to the card again', async (_, fault) => {
     const api = fakeApi(PRO_PLAN, { responses: [fault], sessions: [fault] });
     const card = fakeCard();
-    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBe(true);
+    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBeUndefined();
     expect(card.sessionCommands()).toHaveLength(PRO_PLAN.reduce((n, session) => n + 1 + session.apdus.length, 0));
     expect(api.submitted).toHaveLength(11);
   });
@@ -277,29 +262,12 @@ describe('rotateKey', () => {
     expect(api.endpoints()).toEqual(['flows', 'sessions', 'responses', 'responses', 'cancel']);
   });
 
-  it('does not send the session to another applet when SELECT fails', async () => {
+  it('cancels the flow when the session SELECT fails, without sending the session to another applet', async () => {
     const api = fakeApi();
     const card = fakeCard({ answers: { '00A40400': '6A82' } });
-    await expect(rotateKey(params(card.transport, api.callAPI))).rejects.toThrow('returnCode: 6A82');
-    expect(api.callAPI).not.toHaveBeenCalled(); // the key information reads select too
-  });
-
-  it('cancels the flow when the session SELECT fails', async () => {
-    const api = fakeApi();
-    let selects = 0;
-    const card = fakeCard();
-    const request = card.transport.request as jest.Mock;
-    const original = request.getMockImplementation() as (c: string, d: string) => Promise<string>;
-    request.mockImplementation(async (command: string, data: string) => {
-      if (command.slice(4, 12).toUpperCase() === '00A40400') {
-        selects += 1;
-        if (selects === 3) return '6A82'; // the first SELECT of the flow
-      }
-      return original(command, data);
-    });
     await expect(rotateKey(params(card.transport, api.callAPI))).rejects.toThrow('SELECT of the ssd failed: 6A82');
     expect(api.endpoints()).toEqual(['flows', 'sessions', 'cancel']);
-    expect(request).toHaveBeenCalledTimes(5); // the two key information reads and the SELECT, no INITIALIZE UPDATE
+    expect(card.transport.request).toHaveBeenCalledTimes(1); // the SELECT only, no INITIALIZE UPDATE
   });
 
   it('still throws the original error when cancelling fails', async () => {

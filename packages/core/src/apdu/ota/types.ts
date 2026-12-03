@@ -24,6 +24,7 @@ type Command = {
   packets: string;
 } & CommandType;
 
+// Returned by getKeyInfo, which is not usable through the MCU for now
 interface KeyInfo {
   // GET DATA (80CA00E0) responses of the two security domains, data ‖ SW in hex
   ssdKeyInfo: string;
@@ -39,8 +40,8 @@ type KeyRotationFlowState = 'ACTIVE' | 'DONE' | 'FAILED';
 
 interface KeyRotationPlannedSession {
   domain: SecurityDomain;
-  // Empty: the session only authenticates
-  steps: string[];
+  // What the session does besides authenticating. The API may leave it out: it plans as the flow goes
+  steps?: string[];
 }
 
 interface KeyRotationFlow {
