@@ -11,6 +11,7 @@ import { getAPIOption, formatAPIResponse } from './api';
 import { insertScript, insertLoadScript, insertDeleteScript } from './scripts';
 import { backupRegisterData, recoverBackupData } from './backup';
 import { rotateKey } from './keyRotation';
+import { KeyRotationAPIError } from './keyRotationApi';
 import {
   MAIN_AID_PRO,
   CARDMANAGER_AID,
@@ -314,6 +315,8 @@ export const updateSE = async ({
     } catch (ex) {
       console.error(`APDU.ota.updateSE Failed ${e}`);
     }
+    // Thrown as is, so the App can read its code (e.g. 40916: the card used up its rotations)
+    if (e instanceof KeyRotationAPIError) throw e;
     throw new SDKError(updateSE.name, `${e}, 'SE Update Failed', '00000', 'SEUpdate'`);
   }
 };
@@ -394,6 +397,7 @@ export const updateSEPart1 = async ({
     } catch (ex) {
       console.error(`APDU.Other.finishUpdate Failed ${e}`);
     }
+    if (e instanceof KeyRotationAPIError) throw e; // as in updateSE
     throw new SDKError(updateSE.name, `${e}, 'SE Update Failed', '00000', 'SEUpdate'`);
   }
 };

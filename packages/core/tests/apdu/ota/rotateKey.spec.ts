@@ -270,6 +270,85 @@ describe('rotateKey', () => {
     expect(card.transport.request).toHaveBeenCalledTimes(1); // the SELECT only, no INITIALIZE UPDATE
   });
 
+  it('resends a response after a gateway error, without sending the command to the card again', async () => {
+    const api = fakeApi(PRO_PLAN, { responses: [{ status: 502, body: '<html>Bad Gateway</html>' }] });
+    const card = fakeCard();
+    await expect(rotateKey(params(card.transport, api.callAPI))).resolves.toBeUndefined();
+    expect(card.sessionCommands()).toHaveLength(PRO_PLAN.reduce((n, session) => n + 1 + session.apdus.length, 0));
+    expect(api.submitted).toHaveLength(11);
+  });
+
+  it.each([
+    [
+      'a command that is not part of a key rotation',
+      [{ ...PRO_PLAN[0], apdus: ['80E60C0003112233'] }],
+      'not part of a key rotation: 80E6',
+    ],
+    [
+      'a SELECT of another applet',
+      [{ ...PRO_PLAN[0], select: '00A404000D436F6F6C57616C6C657450524F' }],
+      'a SELECT that is not of the ssd',
+    ],
+    ['the SELECT of the other domain', [{ ...PRO_PLAN[0], select: SELECT_ISD }], 'a SELECT that is not of the ssd'],
+    [
+      'a first command without its SELECT',
+      [{ ...PRO_PLAN[0], select: undefined as unknown as string }],
+      'without its SELECT',
+    ],
+  ])('sends nothing to the card for %s, and cancels the flow', async (_, plan, message) => {
+    const api = fakeApi(plan);
+    const card = fakeCard();
+    const error = await rotateKey(params(card.transport, api.callAPI)).catch((e) => e);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain('112233'); // no command data
+    expect(card.transport.request).not.toHaveBeenCalled();
+    expect(api.endpoints()).toEqual(['flows', 'sessions', 'cancel']);
+  });
+
+  it.each([
+    ['no sessions', { flowId: 'f1', sessions: [] }, 'a flow without sessions', ['flows', 'cancel']],
+    ['sessions missing', { flowId: 'f1' }, 'a flow without sessions', ['flows', 'cancel']],
+    ['no flow id', { sessions: [{ domain: 'ssd' }] }, 'a flow without an id', ['flows']],
+  ])('rejects a flow with %s', async (_, flow, message, endpoints) => {
+    const api = fakeApi(PRO_PLAN, { flows: [{ status: 200, body: flow }] });
+    const card = fakeCard();
+    await expect(rotateKey(params(card.transport, api.callAPI))).rejects.toThrow(message);
+    expect(card.transport.request).not.toHaveBeenCalled();
+    expect(api.endpoints()).toEqual(endpoints);
+  });
+
+  it.each([
+    ['an unknown status', { status: 'weird', flowState: 'ACTIVE' }, 'an unknown status: weird'],
+    ['no session id', { status: 'continue', domain: 'ssd', step: 0, apdu: INIT_UPDATE }, 'without a session id'],
+    ['no command', { status: 'continue', domain: 'ssd', sessionId: 's0', step: 0 }, 'no command, session: s0'],
+    [
+      'an unknown domain',
+      { status: 'continue', domain: 'x', sessionId: 's0', step: 0, apdu: INIT_UPDATE },
+      'unknown domain',
+    ],
+  ])('rejects a step with %s and cancels the flow', async (_, step, message) => {
+    const api = fakeApi(PRO_PLAN, { sessions: [{ status: 200, body: step }] });
+    const card = fakeCard();
+    await expect(rotateKey(params(card.transport, api.callAPI))).rejects.toThrow(message);
+    expect(card.transport.request).not.toHaveBeenCalled();
+    expect(api.endpoints()).toEqual(['flows', 'sessions', 'cancel']);
+  });
+
+  it('keeps the progress within its total when the API runs more sessions than planned', async () => {
+    const api = fakeApi(PRO_PLAN, {
+      flows: [{ status: 200, body: { flowId: 'f1', sessions: [{ domain: 'ssd' }, { domain: 'isd' }] } }],
+    });
+    const card = fakeCard();
+    const progressCallback = jest.fn();
+    await rotateKey({ ...params(card.transport, api.callAPI), progressCallback });
+    expect(progressCallback.mock.calls).toEqual([
+      [1, 2],
+      [2, 2],
+      [3, 3],
+      [4, 4],
+    ]);
+  });
+
   it('still throws the original error when cancelling fails', async () => {
     const api = fakeApi(PRO_PLAN, { cancel: [new Error('cancel failed')] });
     const card = fakeCard({ answers: { '84D80A81': new Error('BLE disconnected') } });

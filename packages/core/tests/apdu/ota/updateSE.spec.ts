@@ -1,6 +1,7 @@
 import { CardType, Transport } from '../../../src';
 import { updateSE, updateSEPart1 } from '../../../src/apdu/ota/ota';
 import { rotateKey } from '../../../src/apdu/ota/keyRotation';
+import { KeyRotationAPIError } from '../../../src/apdu/ota/keyRotationApi';
 
 jest.mock('../../../src/apdu/ota/keyRotation', () => ({
   ...jest.requireActual('../../../src/apdu/ota/keyRotation'),
@@ -61,6 +62,15 @@ describe.each([
     // the card is left on the main applet, not on a security domain
     const toSE = sentCommands(transport).filter((command) => !command.startsWith('7F')); // MCU commands aside
     expect(toSE.pop()).toBe(`00A40400${MAIN_AID_PRO.toUpperCase()}`);
+  });
+
+  it('throws a key rotation API error as is, so its code can be read', async () => {
+    const apiError = new KeyRotationAPIError('submitKeyRotationResponse', 409, { code: '40916', message: 'used up' });
+    mockedRotateKey.mockRejectedValue(apiError);
+    const transport = mockTransport(CardType.Pro, async () => '9000');
+    const error = await update(params(transport)).catch((e) => e);
+    expect(error).toBe(apiError);
+    expect(error).toMatchObject({ code: '40916', isFlowFatal: true });
   });
 
   it('scales the rotation progress to the first step when the MCU is updated too', async () => {

@@ -111,6 +111,19 @@ describe('key rotation API errors', () => {
     await expect(startKeyRotationSession(params, 'f1')).rejects.toMatchObject({ httpStatus: 401, code: '40101' });
   });
 
+  it.each([502, 503, 504])('marks a gateway error without a code (%i) as retryable', async (status) => {
+    const { params } = mockApi(status, '<html>Bad Gateway</html>');
+    await expect(startKeyRotationSession(params, 'f1')).rejects.toMatchObject({ code: '', isRetryable: true });
+  });
+
+  it('does not resend after a server error the API answered with a code', async () => {
+    const { params } = mockApi(502, { error: { code: '50211', message: 'challenge failed' } });
+    await expect(startKeyRotationSession(params, 'f1')).rejects.toMatchObject({
+      isRetryable: false,
+      isFlowFatal: true,
+    });
+  });
+
   it('keeps a non-JSON error page', async () => {
     const { params } = mockApi(403, '<html>Forbidden</html>');
     const error = await startKeyRotationSession(params, 'f1').catch((e) => e);

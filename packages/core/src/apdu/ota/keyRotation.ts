@@ -14,7 +14,7 @@ import {
   submitKeyRotationResponse,
 } from './keyRotationApi';
 import type { KeyRotationApiParams } from './keyRotationApi';
-import type { KeyInfo } from './types';
+import type { KeyInfo, KeyRotationFlow, KeyRotationStep, SecurityDomain } from './types';
 
 interface ParsedApdu {
   CLA: string;
@@ -167,6 +167,44 @@ const callWithResend = async <T>(call: () => Promise<T>): Promise<T> => {
   }
 };
 
+const DOMAIN_AIDS: Record<SecurityDomain, string> = { ssd: SSD_AID, isd: CARDMANAGER_AID };
+// INITIALIZE UPDATE, EXTERNAL AUTHENTICATE and PUT KEY: all a key rotation session sends after its SELECT
+const SESSION_COMMANDS = ['8050', '8482', '84D8'];
+
+const invalid = (what: string) => new SDKError('rotateKey', `Key rotation API returned ${what}`);
+
+// The API is trusted with the keys of the card, but an answer that is not a flow must not drive the card.
+const checkFlow = (flow: KeyRotationFlow): void => {
+  if (!Array.isArray(flow.sessions) || flow.sessions.length === 0) throw invalid('a flow without sessions');
+};
+
+/**
+ * Check a step before anything of it reaches the card, and give back its commands.
+ * A session only selects its own security domain and sends the commands of a key rotation; the
+ * first command of a session comes with the SELECT. Messages never carry the command data.
+ */
+const checkStep = (step: KeyRotationStep): { select?: string; apdu: string; stepNumber: number } => {
+  const { domain, select, step: stepNumber, apdu } = step;
+  if (typeof step.sessionId !== 'string' || !step.sessionId) throw invalid('a step without a session id');
+  if (!DOMAIN_AIDS[domain]) throw invalid(`an unknown domain: ${domain}`);
+  if (typeof stepNumber !== 'number' || !Number.isInteger(stepNumber) || stepNumber < 0 || typeof apdu !== 'string') {
+    throw invalid(`no command, session: ${step.sessionId}, step: ${stepNumber}`);
+  }
+  if (select !== undefined) {
+    if (typeof select !== 'string') throw invalid('a SELECT that is not a string');
+    const { CLA, INS, P1, P2, data } = parseApdu(select);
+    if (CLA + INS + P1 + P2 !== '00A40400' || data !== DOMAIN_AIDS[domain].toUpperCase()) {
+      throw invalid(`a SELECT that is not of the ${domain}`);
+    }
+  } else if (stepNumber === 0) {
+    throw invalid(`the first command of a ${domain} session without its SELECT`);
+  }
+  const { CLA, INS } = parseApdu(apdu);
+  if (!SESSION_COMMANDS.includes(CLA + INS))
+    throw invalid(`a command that is not part of a key rotation: ${CLA}${INS}`);
+  return { select, apdu, stepNumber };
+};
+
 interface RotateKeyParams extends KeyRotationApiParams {
   transport: Transport;
   // Called after each session of the flow
@@ -194,26 +232,24 @@ export const rotateKey = async ({ transport, progressCallback, ...api }: RotateK
 
   // Nothing has been sent to the card yet, and a new flow for the card replaces the previous one
   const flow = await callWithResend(() => createKeyRotationFlow(api));
-  const totalSessions = flow.sessions.length;
+  if (typeof flow.flowId !== 'string' || !flow.flowId) throw invalid('a flow without an id');
   let completedSessions = 0;
   try {
+    checkFlow(flow);
+    const plannedSessions = flow.sessions.length;
     let step = await callWithResend(() => startKeyRotationSession(api, flow.flowId));
     for (let exchange = 0; ; exchange += 1) {
       if (exchange >= MAX_EXCHANGES) throw new SDKError(rotateKey.name, 'Key rotation did not finish');
 
       if (step.status === 'done') {
         completedSessions += 1;
-        progressCallback?.(completedSessions, totalSessions);
+        // The API may run more sessions than it planned; the progress never passes the total
+        progressCallback?.(completedSessions, Math.max(plannedSessions, completedSessions));
         if (step.flowState === 'DONE') return;
         step = await callWithResend(() => startKeyRotationSession(api, flow.flowId));
-      } else {
-        const { sessionId, select, step: stepNumber, apdu } = step;
-        if (stepNumber === undefined || !apdu) {
-          throw new SDKError(
-            rotateKey.name,
-            `Key rotation API returned no command, session: ${sessionId}, step: ${stepNumber}`
-          );
-        }
+      } else if (step.status === 'continue') {
+        const { sessionId } = step;
+        const { select, apdu, stepNumber } = checkStep(step);
         if (select) {
           // Its response is not reported, but a failed SELECT would send the session to another applet
           const selected = await transmitApdu(transport, select);
@@ -223,6 +259,8 @@ export const rotateKey = async ({ transport, progressCallback, ...api }: RotateK
         }
         const response = await transmitApdu(transport, apdu);
         step = await callWithResend(() => submitKeyRotationResponse(api, flow.flowId, sessionId, stepNumber, response));
+      } else {
+        throw invalid(`an unknown status: ${String((step as KeyRotationStep).status).slice(0, 40)}`);
       }
     }
   } catch (e) {

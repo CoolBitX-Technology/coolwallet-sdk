@@ -40,6 +40,9 @@ const FLOW_FATAL_CODES = new Set([
 
 // Temporary: resend the same request later (docs section 4).
 const RETRYABLE_CODES = new Set(['40913', '42910', '50010', '50210']);
+// Answered by a gateway in front of the API, without a code: the request may or may not have arrived,
+// and the same request gives the same result, so it is resent like a lost answer.
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
 
 export class KeyRotationAPIError extends SDKError {
   readonly httpStatus: number;
@@ -68,7 +71,7 @@ export class KeyRotationAPIError extends SDKError {
 
   // A temporary error: the same request can be sent again after retryAfter seconds
   get isRetryable(): boolean {
-    return RETRYABLE_CODES.has(this.code);
+    return RETRYABLE_CODES.has(this.code) || (this.code === '' && GATEWAY_STATUSES.has(this.httpStatus));
   }
 }
 
