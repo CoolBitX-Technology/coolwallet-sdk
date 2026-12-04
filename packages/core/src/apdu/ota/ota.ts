@@ -1,6 +1,6 @@
 import { executeCommand } from '../execute/execute';
 import Transport, { CardType } from '../../transport';
-import { commands } from '../execute/command';
+import { securityDomainCommands } from '../execute/command';
 import { target } from '../../config/param';
 import { CODE } from '../../config/status/code';
 import * as ProScript from '../script/pro/otaScript';
@@ -10,6 +10,8 @@ import Progress from './Progress';
 import { getAPIOption, formatAPIResponse } from './api';
 import { insertScript, insertLoadScript, insertDeleteScript } from './scripts';
 import { backupRegisterData, recoverBackupData } from './backup';
+import { rotateKey } from './keyRotation';
+import { KeyRotationAPIError } from './keyRotationApi';
 import {
   MAIN_AID_PRO,
   CARDMANAGER_AID,
@@ -50,7 +52,12 @@ export const selectApplet = async (
   transport: Transport,
   appletCommand: string = MAIN_AID_PRO
 ): Promise<AppletStatus> => {
-  const { statusCode } = await executeCommand(transport, commands.SELECT_APPLET, target.SE, appletCommand);
+  const { statusCode } = await executeCommand(
+    transport,
+    securityDomainCommands.SELECT_APPLET,
+    target.SE,
+    appletCommand
+  );
   if (statusCode === CODE._9000) {
     return { status: true, statusCode };
   }
@@ -170,6 +177,47 @@ const performApiChallenge = async (
   console.debug('mutual Authorization Done----');
 };
 
+/**
+ * Rotate the keys of a Pro card before its firmware is replaced: the bundled Pro firmware is signed
+ * with the new token key, which a card accepts only after rotation. A card already rotated still runs
+ * a flow, in which the API finds nothing to rotate. Runs before the register data backup, so a failed rotation leaves
+ * nothing to recover. Reports progress from 0 up to `upTo`.
+ */
+const performKeyRotation = async (
+  transport: Transport,
+  cardId: string,
+  callAPI: (url: string, options: APIOptions) => Promise<Response>,
+  apiSecret: string,
+  progressCallback: (progress: number) => void,
+  upTo: number
+): Promise<void> => {
+  if (transport.cardType !== CardType.Pro) return;
+  console.debug('performKeyRotation start');
+  try {
+    await rotateKey({
+      transport,
+      cardId,
+      apiSecret,
+      callAPI,
+      progressCallback: (completed, total) => progressCallback(Math.floor((upTo * completed) / total)),
+    });
+  } catch (e) {
+    // Leave the card usable for the App; the rotation error is the one to report
+    try {
+      await selectApplet(transport, getMainAppletAid(transport.cardType));
+    } catch (selectError) {
+      console.warn(`selecting the main applet after a failed key rotation failed: ${selectError}`);
+    }
+    throw e;
+  }
+  console.debug('performKeyRotation done');
+
+  // Every session of the flow selects a security domain, so one is still selected here. The backup
+  // that follows talks to the main applet without selecting it, so its SE version query would fail,
+  // read as version 0 and skip the backup: the wallet would be lost when the applet is deleted.
+  await selectApplet(transport, getMainAppletAid(transport.cardType));
+};
+
 interface UpdateSeParams {
   transport: Transport;
   cardId: string;
@@ -215,6 +263,8 @@ export const updateSE = async ({
 
   try {
     if (transport.cardType === CardType.Pro) await mcu.display.showUpdate(transport);
+
+    await performKeyRotation(transport, cardId, callAPI, apiSecret, progressCallback, progress.current()); // up to 14
 
     progressCallback(progress.current()); // progress 14
     await performBackupRegisterData({
@@ -265,6 +315,8 @@ export const updateSE = async ({
     } catch (ex) {
       console.error(`APDU.ota.updateSE Failed ${e}`);
     }
+    // Thrown as is, so the App can read its code (e.g. 40916: the card used up its rotations)
+    if (e instanceof KeyRotationAPIError) throw e;
     throw new SDKError(updateSE.name, `${e}, 'SE Update Failed', '00000', 'SEUpdate'`);
   }
 };
@@ -290,6 +342,9 @@ export const updateSEPart1 = async ({
     if (transport.cardType === CardType.Pro) {
       await mcu.display.showUpdate(transport);
     }
+
+    console.log('updateSEPart1 >> performKeyRotation');
+    await performKeyRotation(transport, cardId, callAPI, apiSecret, progressCallback, progress.current()); // up to 14
 
     progressCallback(progress.current()); // progress 14
     console.log('updateSEPart1 >> performBackupRegisterData');
@@ -342,6 +397,7 @@ export const updateSEPart1 = async ({
     } catch (ex) {
       console.error(`APDU.Other.finishUpdate Failed ${e}`);
     }
+    if (e instanceof KeyRotationAPIError) throw e; // as in updateSE
     throw new SDKError(updateSE.name, `${e}, 'SE Update Failed', '00000', 'SEUpdate'`);
   }
 };
