@@ -32,7 +32,8 @@ interface ParsedApdu {
  */
 export const parseApdu = (apdu: string): ParsedApdu => {
   if (!/^([0-9a-fA-F]{2})+$/.test(apdu)) {
-    throw new SDKError(parseApdu.name, `Invalid APDU: ${apdu}`);
+    // The command is never put in a message: it may carry key material
+    throw new SDKError(parseApdu.name, `Invalid APDU: not hex, ${apdu.length} characters`);
   }
   const hex = apdu.toUpperCase();
   const length = hex.length / 2;
@@ -42,7 +43,7 @@ export const parseApdu = (apdu: string): ParsedApdu => {
   if (length > 5 && lc > 0 && (length === 5 + lc || length === 6 + lc)) {
     return { ...header, data: hex.slice(10, 10 + lc * 2) };
   }
-  throw new SDKError(parseApdu.name, `Invalid APDU length: ${apdu}`);
+  throw new SDKError(parseApdu.name, `Invalid APDU length: ${length} bytes, Lc ${hex.slice(8, 10)}`);
 };
 
 /**
@@ -208,7 +209,10 @@ export const rotateKey = async ({ transport, progressCallback, ...api }: RotateK
       } else {
         const { sessionId, select, step: stepNumber, apdu } = step;
         if (stepNumber === undefined || !apdu) {
-          throw new SDKError(rotateKey.name, `Key rotation API returned no command: ${JSON.stringify(step)}`);
+          throw new SDKError(
+            rotateKey.name,
+            `Key rotation API returned no command, session: ${sessionId}, step: ${stepNumber}`
+          );
         }
         if (select) {
           // Its response is not reported, but a failed SELECT would send the session to another applet

@@ -21,6 +21,12 @@ const selectedSsd = (transport: Transport) =>
       command.slice(4, 8).toUpperCase() === '00A4' && data.slice(0, -2).toUpperCase() === SSD_AID
   );
 
+// The commands sent to the SE as header + data, in order
+const sentCommands = (transport: Transport) =>
+  (transport.request as jest.Mock).mock.calls.map(([command, data]: [string, string]) =>
+    (command.slice(4, 12) + data.slice(0, -2)).toUpperCase()
+  );
+
 const params = (transport: Transport, progressCallback = jest.fn()) => ({
   transport,
   cardId: 'CWP600000',
@@ -52,6 +58,9 @@ describe.each([
     // half of the flow, scaled to the first progress step (14)
     expect(progressCallback.mock.calls).toEqual([[7]]);
     expect(selectedSsd(transport)).toBe(false);
+    // the card is left on the main applet, not on a security domain
+    const toSE = sentCommands(transport).filter((command) => !command.startsWith('7F')); // MCU commands aside
+    expect(toSE.pop()).toBe(`00A40400${MAIN_AID_PRO.toUpperCase()}`);
   });
 
   it('scales the rotation progress to the first step when the MCU is updated too', async () => {

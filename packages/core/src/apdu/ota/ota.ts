@@ -192,13 +192,23 @@ const performKeyRotation = async (
 ): Promise<void> => {
   if (transport.cardType !== CardType.Pro) return;
   console.debug('performKeyRotation start');
-  await rotateKey({
-    transport,
-    cardId,
-    apiSecret,
-    callAPI,
-    progressCallback: (completed, total) => progressCallback(Math.floor((upTo * completed) / total)),
-  });
+  try {
+    await rotateKey({
+      transport,
+      cardId,
+      apiSecret,
+      callAPI,
+      progressCallback: (completed, total) => progressCallback(Math.floor((upTo * completed) / total)),
+    });
+  } catch (e) {
+    // Leave the card usable for the App; the rotation error is the one to report
+    try {
+      await selectApplet(transport, getMainAppletAid(transport.cardType));
+    } catch (selectError) {
+      console.warn(`selecting the main applet after a failed key rotation failed: ${selectError}`);
+    }
+    throw e;
+  }
   console.debug('performKeyRotation done');
 
   // Every session of the flow selects a security domain, so one is still selected here. The backup
