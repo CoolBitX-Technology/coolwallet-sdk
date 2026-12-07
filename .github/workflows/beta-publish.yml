@@ -5,8 +5,12 @@ on:
     branches: [ master ]
 
 permissions:
-  contents: read
+  # contents: write lets the publish action push version tags with the job token.
+  # actions: write lets the last step start the changelog workflow (tag pushes made
+  # with the job token do not start other workflows).
+  contents: write
   id-token: write
+  actions: write
 
 # This job always iterates the same full package list regardless of which
 # branch triggered it, so any overlapping run (same branch or different) can
@@ -26,8 +30,6 @@ jobs:
     steps:
     - name: checkout
       uses: actions/checkout@v4
-      with:
-        token: ${{ secrets.DEVOPS_CW_SDK_DEVELOPMENT_TOKEN }}
 
     - name: Configure CI Git User
       run: |
@@ -50,3 +52,16 @@ jobs:
 
     - name: Publish action
       uses: ./.github/publish-action
+
+    # Tags pushed with the job token do not trigger update-changelog.yml, so start it for each
+    # version tag on this commit that reached the remote, including after a partial failure.
+    - name: Start changelog update for new tags
+      if: always()
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        for tag in $(git tag --points-at HEAD --list '@coolwallet/*@*'); do
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            gh workflow run update-changelog.yml --ref "$tag"
+          fi
+        done
