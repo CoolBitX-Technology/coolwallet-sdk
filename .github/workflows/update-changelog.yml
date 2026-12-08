@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - '@coolwallet/*@*'
+  # Started by beta-publish.yml with the tag as the ref, because its tag pushes use the job token.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
 
 jobs:
   update-changelog:
@@ -17,7 +23,11 @@ jobs:
       - name: Create changelog branch
         run: |
           # e.g. TAG_NAME=${TAG_NAME:-"@coolwallet/zen@2.0.0"}
-          TAG_NAME=${GITHUB_REF#refs/tags/}
+          TAG_NAME="$GITHUB_REF_NAME"
+          if [[ ! "$TAG_NAME" =~ ^@coolwallet/.+@.+ ]]; then
+            echo "::error::Run this workflow on a @coolwallet/<package>@<version> tag, got: $TAG_NAME"
+            exit 1
+          fi
           
           if [[ "$TAG_NAME" =~ ^@coolwallet/(.+)@.* ]]; then
             PACKAGE_BASE="${BASH_REMATCH[1]}" 

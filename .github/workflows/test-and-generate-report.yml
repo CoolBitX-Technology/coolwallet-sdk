@@ -11,6 +11,9 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       upload_status: ${{ steps.set_status.outputs.upload_status }}
       has_test_failures: ${{ steps.test_execution.outputs.has_test_failures }} 
@@ -26,9 +29,9 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Authenticate gcloud
-      uses: google-github-actions/auth@v2
+      uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
       with:
-        credentials_json: ${{ secrets.DEV_CP_GCP_SVC_GITHUB_RUNNER_KEY_FILE }}
+        workload_identity_provider: projects/${{ secrets.DEV_CP_GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github-sdk-pr/providers/coolwallet-sdk-pr
 
     - name: Fetch master branch from upstream repository
       run: |
@@ -57,7 +60,7 @@ jobs:
         echo "modified_coins=$MODIFIED_COINS" >> $GITHUB_OUTPUT
 
     - name: Set up Cloud SDK
-      uses: google-github-actions/setup-gcloud@v2
+      uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
       
     - name: Docker auth
       run: gcloud auth configure-docker ${{ env.REGISTRY }}
@@ -164,6 +167,8 @@ jobs:
     needs: build-and-push
     runs-on: ubuntu-latest
     if: ${{ always() && needs.build-and-push.outputs.upload_status == 'true' }}
+    permissions:
+      contents: write
     steps:            
     - name: Get Allure history
       uses: actions/checkout@v4
@@ -183,7 +188,7 @@ jobs:
         mv -v ./result/* ./allure-results/
         
     - name: Build Test Report
-      uses: simple-elf/allure-report-action@v1.15
+      uses: simple-elf/allure-report-action@385367cde61ac68c2568a117f7579f7f148dc459 # v1.15
       if: always()
       with:
         gh_pages: gh-pages
@@ -197,10 +202,10 @@ jobs:
       run: sudo rm -rf allure-history/.git
 
     - name: Publish test report
-      uses: peaceiris/actions-gh-pages@v3
+      uses: peaceiris/actions-gh-pages@373f7f263a76c20808c831209c920827a82a2847 # v3
       if: always()
       with:
-        github_token: ${{ secrets.DEVOPS_CW_SDK_DEVELOPMENT_TOKEN }}
+        github_token: ${{ secrets.GITHUB_TOKEN }}
         publish_branch: gh-pages
         publish_dir: allure-history
 
