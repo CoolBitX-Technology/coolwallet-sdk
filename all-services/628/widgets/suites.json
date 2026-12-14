@@ -1,0 +1,1 @@
+{"total":2,"items":[{"uid":"169e26719d81901429def9412e5dead3","name":"Test XRP SDK","statistic":{"failed":1,"broken":0,"skipped":0,"passed":21,"unknown":0,"total":22}},{"uid":"5f5c169e926428d2602e8337c79edc7f","name":"encodeMemoField","statistic":{"failed":0,"broken":0,"skipped":0,"passed":9,"unknown":0,"total":9}}]}
