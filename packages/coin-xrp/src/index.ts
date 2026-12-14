@@ -96,4 +96,28 @@ export default class XRP extends COIN.ECDSACoin implements COIN.Coin {
 
     return xrpSign.signIouTransfer(signTxData);
   }
+
+  /**
+   * Sign XRP AccountSet.
+   * @description Only supports a no-op AccountSet with an optional memo, used to prove account ownership.
+   */
+  async signAccountSet(signTxData: types.SignAccountSetType) {
+    const payment = signTxData.accountSetPayment;
+
+    payment.TransactionType = 'AccountSet';
+    if (!payment.SigningPubKey) {
+      payment.SigningPubKey = await this.getPublicKey(
+        signTxData.transport,
+        signTxData.appPrivateKey,
+        signTxData.appId,
+        signTxData.addressIndex,
+      );
+      payment.SigningPubKey = payment.SigningPubKey.toUpperCase();
+    }
+    if (!payment.Account) {
+      payment.Account = txUtil.pubKeyToAddress(payment.SigningPubKey);
+    }
+
+    return xrpSign.signAccountSet(signTxData, payment);
+  }
 }

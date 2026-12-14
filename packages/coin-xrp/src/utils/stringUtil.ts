@@ -7,6 +7,9 @@ export const removeHex0x = (hex: string): string => {
 
 export const handleHex = (hex: string) => evenHexDigit(removeHex0x(hex));
 
+// A 0x prefix is not accepted, and an empty string counts as zero bytes.
+export const isEvenLengthHex = (value: string): boolean => /^(?:[0-9a-fA-F]{2})*$/.test(value);
+
 
 export const parseIouToken = (contractAddress: string): { code: string; issuer: string } => {
   if (!contractAddress.includes('.')) {

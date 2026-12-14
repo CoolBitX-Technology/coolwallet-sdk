@@ -143,3 +143,33 @@ export const signIouTransfer = async (signTxData: types.SignIouTransferType): Pr
 
   return txUtil.generateIouTransferRawTx(signature.toString('hex'), iouPayment);
 };
+
+export const signAccountSet = async (
+  signTxData: types.SignAccountSetType,
+  accountSetPayment: types.AccountSetPayment
+): Promise<string> => {
+  const { transport, appPrivateKey, appId, addressIndex, confirmCB, authorizedCB } = signTxData;
+  const script = params.ACCOUNT_SET.script + params.ACCOUNT_SET.signature;
+  const argument = await scriptUtil.getAccountSetArgument(addressIndex, accountSetPayment);
+
+  const preActions = [];
+  const sendScript = async () => {
+    await tx.command.sendScript(transport, script);
+  };
+  preActions.push(sendScript);
+
+  const sendArgument = async () => {
+    return tx.command.executeScript(transport, appId, appPrivateKey, argument);
+  };
+
+  const signature = await tx.flow.getSingleSignatureFromCoolWalletV2(
+    transport,
+    preActions,
+    sendArgument,
+    SignatureType.DER,
+    confirmCB,
+    authorizedCB
+  );
+
+  return txUtil.generateRawTx(signature.toString('hex'), accountSetPayment);
+};

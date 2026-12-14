@@ -259,3 +259,56 @@ export const getIouTransferArgument = async (
   const argument = Buffer.from(rlp.encode(transaction)).toString('hex');
   return SEPath + argument;
 };
+
+// Must match the MemoData slot of the AccountSet script.
+const ACCOUNT_SET_MEMO_DATA_MAX_LENGTH = 127;
+
+const getAccountSetMemoArgument = (memos: types.AccountSetPayment['Memos']): string => {
+  if (!memos) {
+    return toHexValue(0, 1) + '00'.repeat(ACCOUNT_SET_MEMO_DATA_MAX_LENGTH);
+  }
+  if (memos.length === 0) {
+    throw new Error('Memos must not be empty.');
+  }
+  if (memos.length > 1) {
+    throw new Error('Only one memo is supported at this time.');
+  }
+  const { MemoType, MemoData, MemoFormat } = memos[0].Memo;
+  if (MemoType !== undefined || MemoFormat !== undefined) {
+    throw new Error('Only MemoData is supported in AccountSet.');
+  }
+  const memoDataLength = MemoData.length / 2;
+  if (
+    !stringUtil.isEvenLengthHex(MemoData) ||
+    memoDataLength < 1 ||
+    memoDataLength > ACCOUNT_SET_MEMO_DATA_MAX_LENGTH
+  ) {
+    throw new Error(`MemoData must be 1 to ${ACCOUNT_SET_MEMO_DATA_MAX_LENGTH} bytes of hex in AccountSet.`);
+  }
+  return toHexValue(memoDataLength, 1) + MemoData.padEnd(ACCOUNT_SET_MEMO_DATA_MAX_LENGTH * 2, '0');
+};
+
+export const getAccountSetArgument = async (
+  addressIndex: number,
+  payment: types.AccountSetPayment
+): Promise<string> => {
+  const SEPath = `15${await utils.getPath(params.COIN_TYPE, addressIndex)}`;
+  if (!payment.Account || !payment.SigningPubKey) {
+    throw new Error('Account or SigningPubKey is not set');
+  }
+  if (payment.Flags !== undefined || payment.DestinationTag !== undefined) {
+    throw new Error('Flags and DestinationTag are not supported in AccountSet.');
+  }
+  if (payment.Sequence === undefined || payment.LastLedgerSequence === undefined || payment.Fee === undefined) {
+    throw new Error('Sequence, LastLedgerSequence and Fee are required in AccountSet.');
+  }
+
+  const argument =
+    toHexValue(payment.Sequence, 4) +
+    toHexValue(payment.LastLedgerSequence, 4) +
+    toHexValue(parseInt(payment.Fee), 7) +
+    toHexValue(payment.SigningPubKey, 33) +
+    toHexValue(txUtil.getAccount(payment.Account), 20) +
+    getAccountSetMemoArgument(payment.Memos);
+  return SEPath + argument;
+};
