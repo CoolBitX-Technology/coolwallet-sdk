@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2.0.4
+- [CW-30031] feat(xrp): 新增 AccountSet 簽章 (#1250)
 - [CW-28501] fix(xrp): 修正 IOU transfer amount 為 0 時卡片報錯的問題 (#1139)
 
 ## 2.0.3
