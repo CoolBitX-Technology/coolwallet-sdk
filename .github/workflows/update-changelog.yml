@@ -11,6 +11,11 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  # 所有幣種的 changelog 更新都集中到這個分支，由同一個草稿 PR 送回 master
+  CHANGELOG_BRANCH: docs/update-changelog
+  BASE_BRANCH: master
+
 jobs:
   update-changelog:
     runs-on: ubuntu-latest
@@ -19,53 +24,126 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          
-      - name: Create changelog branch
+
+      - name: Configure git
         run: |
-          # e.g. TAG_NAME=${TAG_NAME:-"@coolwallet/zen@2.0.0"}
+          git config --global user.name 'coolwallet team'
+          git config --global user.email 'cw.tech@coolbitx.com'
+
+      - name: Update changelog on shared branch
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          # update_changelog.sh 查 PR 標題、以及查詢 / 建立 changelog PR 都用 job token
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
           TAG_NAME="$GITHUB_REF_NAME"
           if [[ ! "$TAG_NAME" =~ ^@coolwallet/.+@.+ ]]; then
             echo "::error::Run this workflow on a @coolwallet/<package>@<version> tag, got: $TAG_NAME"
             exit 1
           fi
-          
-          if [[ "$TAG_NAME" =~ ^@coolwallet/(.+)@.* ]]; then
-            PACKAGE_BASE="${BASH_REMATCH[1]}" 
-            
-            if [ -d "packages/$PACKAGE_BASE" ]; then
-              PACKAGE_NAME="packages/$PACKAGE_BASE"
-            else
-              PACKAGE_NAME="packages/coin-$PACKAGE_BASE"
+          echo "🏷️ $TAG_NAME"
+
+          # 只認本 repo 自己的分支：public repo 可能有 fork 開出同名 head 的 PR
+          own_prs='map(select(.isCrossRepository | not))'
+
+          open_pr_number() {
+            gh pr list --head "$CHANGELOG_BRANCH" --base "$BASE_BRANCH" --state open \
+              --json number,isCrossRepository --jq "$own_prs | .[0].number // empty"
+          }
+
+          # 同時推多個 tag（beta-publish 一次可能十幾二十個）會有多個 run 搶著推同一分支，
+          # 推送失敗就等一下、以最新狀態重做
+          MAX_ATTEMPTS=30
+          pushed=false             # 這次有推上去
+          branch_has_changes=false # 遠端分支上有待 merge 的 commit（需要 PR）
+          nothing_to_do=false      # 沒有變更、也沒有東西要推
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            if [ "$attempt" -gt 1 ]; then
+              sleep $((RANDOM % 10 + 3))
             fi
-            
-            BRANCH_NAME="docs/update-changelog-$PACKAGE_BASE"
+            echo "── Attempt $attempt/$MAX_ATTEMPTS"
+            git cherry-pick --abort 2>/dev/null || true
+
+            git fetch origin "$BASE_BRANCH"
+            remote_sha=$(git ls-remote --heads origin "$CHANGELOG_BRANCH" | cut -f1)
+
+            # mode：new（從 master 開新分支）/ reuse（沿用）/ replay（從 master 重開，只搬上一個 PR 之後的新 commit）
+            mode=new
+            if [ -n "$remote_sha" ]; then
+              # 分支可能剛好在 ls-remote 之後被刪（merge 後自動刪分支），抓不到就重試
+              git fetch origin "+refs/heads/$CHANGELOG_BRANCH:refs/remotes/origin/$CHANGELOG_BRANCH" || continue
+              latest=$(gh pr list --head "$CHANGELOG_BRANCH" --base "$BASE_BRANCH" --state all --limit 20 \
+                --json state,headRefOid,isCrossRepository \
+                --jq "$own_prs | .[0] // empty | .state + \" \" + .headRefOid")
+              latest_state="${latest%% *}"
+              latest_oid="${latest##* }"
+              if [ -z "$latest" ] || [ "$latest_state" = "OPEN" ]; then
+                mode=reuse
+              elif [ "$latest_oid" = "$remote_sha" ]; then
+                mode=new        # 上一個 PR 已 merge / close，分支沒有新 commit
+              elif git merge-base --is-ancestor "$latest_oid" "$remote_sha" 2>/dev/null; then
+                mode=replay     # PR merge / close 的同時有 run 推了新 commit
+              else
+                mode=reuse      # 分支已被重開過（上一個 PR 的 commit 不在分支上）
+              fi
+            fi
+
+            case "$mode" in
+              reuse)
+                echo "♻️ 沿用既有分支 $CHANGELOG_BRANCH"
+                git checkout -f -B "$CHANGELOG_BRANCH" "$remote_sha"
+                ;;
+              new)
+                echo "🌱 從 $BASE_BRANCH 建立新分支 $CHANGELOG_BRANCH"
+                git checkout -f -B "$CHANGELOG_BRANCH" "origin/$BASE_BRANCH"
+                ;;
+              replay)
+                echo "🔁 上一個 PR（$latest_state）之後還有新 commit，從 $BASE_BRANCH 重開並搬過去"
+                git checkout -f -B "$CHANGELOG_BRANCH" "origin/$BASE_BRANCH"
+                git cherry-pick "$latest_oid..$remote_sha"
+                ;;
+            esac
+            git clean -fd
+
+            bash scripts/update_changelog.sh "$TAG_NAME"
+
+            git add packages/*/CHANGELOG.md
+            if git diff --cached --quiet; then
+              echo "ℹ️ changelog 沒有變更"
+              case "$mode" in
+                reuse) branch_has_changes=true; break ;; # 分支本身仍有待 merge 的 commit，確保 PR 存在
+                new)   nothing_to_do=true; break ;;
+                replay) ;;                               # 搬過來的 commit 仍要推
+              esac
+            else
+              git commit -m "docs: update changelog for $TAG_NAME"
+            fi
+
+            # lease 綁定剛才看到的遠端 sha（空字串代表分支必須不存在），避免覆蓋別的 run 剛推上去的 commit
+            if git push --force-with-lease="refs/heads/$CHANGELOG_BRANCH:$remote_sha" \
+                origin "HEAD:refs/heads/$CHANGELOG_BRANCH"; then
+              pushed=true
+              branch_has_changes=true
+              break
+            fi
+          done
+
+          if [ "$nothing_to_do" = true ]; then
+            echo "ℹ️ 沒有需要更新的內容"
+            exit 0
           fi
-          
-          echo "PACKAGE_NAME=$PACKAGE_NAME" >> $GITHUB_ENV
-          echo "BRANCH_NAME=$BRANCH_NAME" >> $GITHUB_ENV
-          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
-          echo "PACKAGE_BASE=$PACKAGE_BASE" >> $GITHUB_ENV
-          
-          git checkout -b "$BRANCH_NAME"
+          if [ "$pushed" != true ] && [ "$branch_has_changes" != true ]; then
+            echo "❌ 推送失敗 $MAX_ATTEMPTS 次，請 rerun 這個 job"
+            exit 1
+          fi
 
-      - name: Run script
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/update_changelog.sh "$TAG_NAME"
-
-      - name: Commit and push changes
-        run: |
-          git config --global user.name 'coolwallet team'
-          git config --global user.email 'cw.tech@coolbitx.com'
-          git add packages/*/CHANGELOG.md
-          git commit -m "docs: update changelog for $TAG_NAME"
-          git push -u origin "$BRANCH_NAME"
-
-      - name: Create Draft PR
-        run: |
-          
-          gh pr create -d -B master \
-            -t "docs($PACKAGE_BASE): update $TAG_NAME" -b ""
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          if [ -n "$(open_pr_number)" ]; then
+            echo "✅ 已更新既有 PR #$(open_pr_number)"
+          else
+            # 另一個 run 可能剛好先建好 PR，建立失敗時再確認一次
+            gh pr create --draft -B "$BASE_BRANCH" -H "$CHANGELOG_BRANCH" \
+              -t "docs: update changelog" \
+              -b "自動彙整各套件發版 tag 的 changelog 更新，每個 tag 一個 commit。定期 review 後 merge 即可。" \
+              || [ -n "$(open_pr_number)" ]
+          fi
