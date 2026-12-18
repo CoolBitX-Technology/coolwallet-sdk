@@ -27,12 +27,11 @@ git config --global user.name tester; git config --global user.email tester@exam
 git config --global init.defaultBranch master; git config --global advice.detachedHead false
 git config --global commit.gpgsign false; git config --global tag.gpgsign false
 
-# 從 workflow YAML 抽出兩個 run step，測的就是實際檔案內容
+# 從 workflow YAML 抽出 run step，測的就是實際檔案內容
 ruby -ryaml -e '
   steps = YAML.load_file(ARGV[0])["jobs"]["update-changelog"]["steps"]
-  File.write(ARGV[1], steps.find { |s| s["name"] == "Configure git" }["run"])
-  File.write(ARGV[2], steps.find { |s| s["name"] == "Update changelog on shared branch" }["run"])
-' "$REPO/.github/workflows/update-changelog.yml" "$T/step-configure.sh" "$T/step-update.sh" 2>/dev/null
+  File.write(ARGV[1], steps.find { |s| s["name"] == "Update changelog on shared branch" }["run"])
+' "$REPO/.github/workflows/update-changelog.yml" "$T/step-update.sh" 2>/dev/null
 if [ ! -s "$T/step-update.sh" ]; then
   echo "❌ 無法從 workflow 抽出 run step（需要 ruby）"; exit 1
 fi
@@ -66,7 +65,6 @@ run_at() { # run_at <編號> <tag>  ── 模擬一次 Actions run（checkout t
   ( cd "$d" && { git checkout -q "refs/tags/$1" 2>/dev/null || git checkout -q master; }
     export PATH="$T/bin:$PATH" GITHUB_REF_NAME="$1" GITHUB_REPOSITORY=fake/repo \
            CHANGELOG_BRANCH="$BR" BASE_BRANCH=master
-    bash --noprofile --norc -eo pipefail "$T/step-configure.sh" &&
     bash --noprofile --norc -eo pipefail "$STEP_SCRIPT" ) > "$d.log" 2>&1
   local rc=$?; echo "$rc" > "$d.rc"; return $rc
 }
@@ -226,13 +224,17 @@ echo "⑫ PR merge 的同時有 run 推了新 commit：重開分支並只搬新 
 make_tag @coolwallet/bar@1.0.5 26
 run_wf @coolwallet/bar@1.0.5 >/dev/null
 merge_open_pr                                  # headRefOid 凍結在這裡
+make_tag @coolwallet/qux@0.1.4 40
 cd "$T/seed" && git fetch -q origin && git checkout -q -B late "origin/$BR"
-printf '\n- late entry (#40)\n' >> packages/coin-qux/CHANGELOG.md
-git commit -qam "docs: update changelog for late tag" && git push -q origin "late:refs/heads/$BR"
+printf '\n- feat: change for @coolwallet/qux@0.1.4 (#40)\n' >> packages/coin-qux/CHANGELOG.md
+git commit -qam "docs: update changelog for @coolwallet/qux@0.1.4" && git push -q origin "late:refs/heads/$BR"
 make_tag @coolwallet/foo@2.1.3 27
 run_wf @coolwallet/foo@2.1.3; check "run 成功" $? 0
 check "log 顯示重開並搬 commit" "$(grep -c '從 master 重開並搬過去' "$T/runs/$RUN_N.log")" 1
-check "分支只領先 master 2 個 commit（搬來的 1 + 新的 1）" "$(branch_ahead)" 2
+check "搬來的項目和這次的合成 1 個 commit" "$(branch_ahead)" 1
+msg=$(git -C "$T/seed" log -1 --format=%B "origin/$BR")
+check "commit message 列出這次的 tag" "$(has "$msg" 'docs: update changelog for @coolwallet/foo@2.1.3')" yes
+check "commit message 也列出搬來的 tag（下次 replay 才找得回）" "$(has "$msg" 'docs: update changelog for @coolwallet/qux@0.1.4')" yes
 check "搬來的項目還在" "$(grep -c '(#40)' <<< "$(file_on_branch packages/coin-qux/CHANGELOG.md)")" 1
 check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
 
@@ -270,7 +272,7 @@ echo "⑮ 不合法的 ref（例如在 master 上手動觸發）要直接失敗"
 run_wf master; check "run 失敗" $? 1
 check "有錯誤訊息" "$(grep -c '::error::' "$T/runs/$RUN_N.log")" 1
 
-echo "⑯ PR close 的同時有 run 推了新 commit，且 cherry-pick 會衝突：改用 tag 重新產生，不能卡住"
+echo "⑯ PR close 的同時有 run 推了新 commit，且依賴被 close 的區塊：從 tag 重新產生，不能卡住"
 make_tag @coolwallet/foo@4.0.0-beta.0 200
 run_wf @coolwallet/foo@4.0.0-beta.0 >/dev/null
 set_pr_state CLOSED                            # headRefOid 凍結在這裡
@@ -285,13 +287,13 @@ sed -i.bak 's/(#200)$/(#200) edited/' packages/coin-foo/CHANGELOG.md && rm packa
 git commit -qam "docs: manual edit" && git push -q origin "race:refs/heads/$BR"
 make_tag @coolwallet/foo@4.0.0-beta.2 202
 run_wf @coolwallet/foo@4.0.0-beta.2; check "run 成功" $? 0
-check "log 顯示改用 tag 重新產生" "$(grep -c '改用 @coolwallet/foo@4.0.0-beta.1 重新產生' "$T/runs/$RUN_N.log")" 1
+check "log 顯示從 tag 重新產生" "$(grep -c '從 @coolwallet/foo@4.0.0-beta.1 重新產生' "$T/runs/$RUN_N.log")" 1
 check "無法重新產生的 commit 有警告" "$(grep -c '::warning::無法搬移' "$T/runs/$RUN_N.log")" 1
 c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
 check "close 前推的項目有搬過來" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#201)$')" 1
 check "這次的項目也在" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#202)$')" 1
 check "被 close 的 PR 的項目沒有帶過來" "$(grep -c '(#200)' <<< "$c")" 0
-check "分支只領先 master 2 個 commit" "$(branch_ahead)" 2
+check "分支只領先 master 1 個 commit" "$(branch_ahead)" 1
 check "搬過來的 commit 也有簽章" "$(unsigned)" 0
 check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
 make_tag @coolwallet/bar@4.0.1 203

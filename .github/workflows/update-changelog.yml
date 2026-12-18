@@ -25,12 +25,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # 本機 commit 只用來算內容，推送時由 API 重建（見 publish_signed），這裡的身分不會出現在分支上
-      - name: Configure git
-        run: |
-          git config --global user.name 'coolwallet team'
-          git config --global user.email 'cw.tech@coolbitx.com'
-
       - name: Update changelog on shared branch
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -58,81 +52,70 @@ jobs:
           changelog_script="$(mktemp -d)/update_changelog.sh"
           cp scripts/update_changelog.sh "$changelog_script"
 
-          # replay 時把上一個 PR 之後的 commit 搬到 master 上。cherry-pick 套不上時（例如 PR 被 close，
-          # commit 依賴的區塊不在 master），改用 commit message 裡的 tag 重新產生，避免之後每個 run 都卡在衝突
+          # 每個 changelog commit 的 message 每行一個「docs: update changelog for <tag>」，列出它包含的 tag
+          commit_prefix='docs: update changelog for '
+
+          # replay 時把上一個 PR 之後推上去的 commit 搬到 master 上：一律用 commit message 裡的 tag 重新產生，
+          # 不用 cherry-pick，就不會卡在衝突。沒有 tag 的 commit（例如手動修改）會略過並發出警告
+          replayed_tags=()
           replay_commits() { # replay_commits <from> <to>
-            local c subject replay_tag
+            local c t found
             for c in $(git rev-list --reverse "$1..$2"); do
-              if git cherry-pick "$c"; then
-                continue
-              fi
-              git cherry-pick --abort
-              subject=$(git log -1 --format=%s "$c")
-              replay_tag="${subject#docs: update changelog for }"
-              if [ "$replay_tag" != "$subject" ] &&
-                 git fetch -q origin "refs/tags/$replay_tag:refs/tags/$replay_tag"; then
-                echo "🔁 $c 套不上，改用 $replay_tag 重新產生"
-                bash "$changelog_script" "$replay_tag"
-                git add packages/*/CHANGELOG.md
-                git diff --cached --quiet || git commit -q -m "$subject"
-              else
-                echo "::warning::無法搬移 $c（$subject），略過"
-              fi
+              found=false
+              for t in $(git log -1 --format=%B "$c" | sed -n "s|^$commit_prefix||p"); do
+                found=true
+                if git fetch -q origin "refs/tags/$t:refs/tags/$t"; then
+                  echo "🔁 從 $t 重新產生"
+                  bash "$changelog_script" "$t"
+                  replayed_tags+=("$t")
+                else
+                  echo "::warning::找不到 tag $t（$c），略過"
+                fi
+              done
+              [ "$found" = true ] || echo "::warning::無法搬移 $c（$(git log -1 --format=%s "$c")），略過"
             done
           }
 
-          # master 要求 signed commits，runner 上的 git commit 沒有簽章。所以本機 commit 只用來算內容，
-          # 推送時改用 REST API 在 GitHub 上逐一重建（GitHub 會用 job token 的身分簽章），
-          # 再用 GraphQL updateRefs 一次更新分支：beforeOid 跟 git push --force-with-lease 一樣，
+          # master 要求 signed commits，runner 上的 git commit 沒有簽章，所以不在本機 commit：
+          # 把暫存區（index）相對 parent 的變更用 REST API 建成一個 commit（GitHub 會用 job token 的身分簽章），
+          # 再用 GraphQL updateRefs 更新分支：beforeOid 跟 git push --force-with-lease 一樣，
           # 遠端不是預期的 sha（或預期不存在卻已存在）就整個拒絕。
           # 注意：建 commit 時不能帶 author / committer，帶了 GitHub 就不會簽章
           ZERO_OID=0000000000000000000000000000000000000000
           repo_id=$(gh api -H 'X-Github-Next-Global-ID: 1' "repos/$GITHUB_REPOSITORY" --jq .node_id)
           api_tmp=$(mktemp -d)
 
-          publish_signed() { # publish_signed <預期的遠端 sha，空字串代表分支必須不存在>
-            local expected="$1" tip="" c parent ptree tree status path mode
-            local -a exclude=("origin/$BASE_BRANCH")
-            [ -n "$expected" ] && exclude+=("$expected")
+          publish_signed() { # publish_signed <預期的遠端 sha，空字串代表分支必須不存在> <parent sha> <message 檔>
+            local expected="$1" parent="$2" message_file="$3" current changes status path mode tree tip
             # 建物件前先用 git protocol（不算 API 額度）確認分支沒被別的 run 推過：
             # 大量 tag 並行時，搶輸的 run 不必白建 tree / commit，避免撞到 GitHub 的 secondary rate limit
-            local current
             current=$(git ls-remote origin "refs/heads/$CHANGELOG_BRANCH" | cut -f1) || return 1
             if [ "$current" != "$expected" ]; then
               echo "↪️ 分支已被其他 run 更新，重新來過"; return 1
             fi
-            for c in $(git rev-list --reverse HEAD --not "${exclude[@]}"); do
-              if [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -ne 2 ]; then
-                echo "::error::$c 不是只有一個 parent，無法用 API 重建"; return 1
+            changes=$(git diff --cached --no-renames --name-status "$parent") || return 1
+            # 檔案內容可能很大，經由檔案傳給 jq，不放在命令列參數
+            echo '[]' > "$api_tmp/entries.json"
+            while IFS=$'\t' read -r status path; do
+              if [ "$status" = D ]; then
+                jq --arg p "$path" '. + [{path: $p, mode: "100644", type: "blob", sha: null}]' \
+                  "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
+              else
+                mode=$(git ls-files --stage -- "$path" | cut -d' ' -f1)
+                git show ":$path" > "$api_tmp/content" || return 1
+                jq --arg p "$path" --arg m "$mode" --rawfile body "$api_tmp/content" \
+                  '. + [{path: $p, mode: $m, type: "blob", content: $body}]' \
+                  "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
               fi
-              # 第一個 commit 的 parent 是 master 或遠端分支上的 commit，遠端本來就有
-              parent=${tip:-$(git rev-parse "$c^")}
-              ptree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$parent" --jq .tree.sha) || return 1
-              # 檔案內容可能很大，經由檔案傳給 jq，不放在命令列參數
-              echo '[]' > "$api_tmp/entries.json"
-              while IFS=$'\t' read -r status path; do
-                if [ "$status" = D ]; then
-                  jq --arg p "$path" '. + [{path: $p, mode: "100644", type: "blob", sha: null}]' \
-                    "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
-                else
-                  mode=$(git ls-tree "$c" -- "$path" | cut -d' ' -f1)
-                  git show "$c:$path" > "$api_tmp/content"
-                  jq --arg p "$path" --arg m "$mode" --rawfile body "$api_tmp/content" \
-                    '. + [{path: $p, mode: $m, type: "blob", content: $body}]' \
-                    "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
-                fi
-                mv "$api_tmp/next.json" "$api_tmp/entries.json"
-              done < <(git diff-tree --no-commit-id --no-renames -r --name-status "$c")
-              tree=$(jq -n --arg bt "$ptree" --slurpfile e "$api_tmp/entries.json" '{base_tree: $bt, tree: $e[0]}' \
-                | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha) || return 1
-              git log -1 --format=%B "$c" > "$api_tmp/message"
-              tip=$(jq -n --rawfile m "$api_tmp/message" --arg t "$tree" --arg p "$parent" \
-                  '{message: $m, tree: $t, parents: [$p]}' \
-                | gh api "repos/$GITHUB_REPOSITORY/git/commits" --input - --jq .sha) || return 1
-            done
-            if [ -z "$tip" ]; then
-              echo "::error::沒有要推送的 commit"; return 1
-            fi
+              mv "$api_tmp/next.json" "$api_tmp/entries.json" || return 1
+            done <<< "$changes"
+            # parent 在遠端本來就有（master 或分支上的 commit），tree sha 跟本機算的一樣，不用再問 API
+            tree=$(jq -n --arg bt "$(git rev-parse "$parent^{tree}")" --slurpfile e "$api_tmp/entries.json" \
+                '{base_tree: $bt, tree: $e[0]}' \
+              | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha) || return 1
+            tip=$(jq -n --rawfile m "$message_file" --arg t "$tree" --arg p "$parent" \
+                '{message: $m, tree: $t, parents: [$p]}' \
+              | gh api "repos/$GITHUB_REPOSITORY/git/commits" --input - --jq .sha) || return 1
             jq -n --arg id "$repo_id" --arg name "refs/heads/$CHANGELOG_BRANCH" \
                 --arg b "${expected:-$ZERO_OID}" --arg a "$tip" '{
                 query: "mutation($id: ID!, $u: [RefUpdate!]!) { updateRefs(input: {repositoryId: $id, refUpdates: $u}) { clientMutationId } }",
@@ -152,7 +135,6 @@ jobs:
               sleep $(( (attempt < 10 ? attempt : 10) * 2 + RANDOM % 10 ))
             fi
             echo "── Attempt $attempt/$MAX_ATTEMPTS"
-            git cherry-pick --abort 2>/dev/null || true
 
             git fetch origin "$BASE_BRANCH"
             remote_sha=$(git ls-remote --heads origin "$CHANGELOG_BRANCH" | cut -f1)
@@ -181,44 +163,42 @@ jobs:
               fi
             fi
 
+            # parent：新 commit 要接在哪個 commit 後面
+            replayed_tags=()
             case "$mode" in
               reuse)
                 echo "♻️ 沿用既有分支 $CHANGELOG_BRANCH"
-                git checkout -f -B "$CHANGELOG_BRANCH" "$remote_sha"
+                parent="$remote_sha"
                 ;;
               new)
                 echo "🌱 從 $BASE_BRANCH 建立新分支 $CHANGELOG_BRANCH"
-                git checkout -f -B "$CHANGELOG_BRANCH" "origin/$BASE_BRANCH"
+                parent=$(git rev-parse "origin/$BASE_BRANCH")
                 ;;
               replay)
                 echo "🔁 上一個 PR（$latest_state）之後還有新 commit，從 $BASE_BRANCH 重開並搬過去"
-                git checkout -f -B "$CHANGELOG_BRANCH" "origin/$BASE_BRANCH"
-                replay_commits "$latest_oid" "$remote_sha"
+                parent=$(git rev-parse "origin/$BASE_BRANCH")
                 ;;
             esac
+            git checkout -f -B "$CHANGELOG_BRANCH" "$parent"
             git clean -fd
+            [ "$mode" = replay ] && replay_commits "$latest_oid" "$remote_sha"
 
             bash "$changelog_script" "$TAG_NAME"
 
             git add packages/*/CHANGELOG.md
             if git diff --cached --quiet; then
               echo "ℹ️ changelog 沒有變更"
-              case "$mode" in
-                reuse) branch_has_changes=true; break ;; # 分支本身仍有待 merge 的 commit，確保 PR 存在
-                new)   nothing_to_do=true; break ;;
-                replay)                                  # 搬過來的 commit 仍要推；全部略過就跟 new 一樣
-                  if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")" ]; then
-                    nothing_to_do=true; break
-                  fi
-                  ;;
-              esac
-            else
-              git commit -m "docs: update changelog for $TAG_NAME"
+              # reuse：分支本身仍有待 merge 的 commit，確保 PR 存在；new / replay：沒有東西要推
+              if [ "$mode" = reuse ]; then branch_has_changes=true; else nothing_to_do=true; fi
+              break
             fi
+
+            # 這次的 tag 加上 replay 重新產生的 tag，每行一個，之後 replay 才找得回所有項目
+            printf "$commit_prefix%s\n" "$TAG_NAME" ${replayed_tags[@]+"${replayed_tags[@]}"} | awk '!seen[$0]++' > "$api_tmp/message"
 
             # lease 綁定剛才看到的遠端 sha（空字串代表分支必須不存在），避免覆蓋別的 run 剛推上去的 commit。
             # 被拒絕時 GitHub 只回籠統的錯誤，跟暫時性錯誤分不出來，一律等一下重做
-            if publish_signed "$remote_sha"; then
+            if publish_signed "$remote_sha" "$parent" "$api_tmp/message"; then
               pushed=true
               branch_has_changes=true
               break
@@ -240,6 +220,6 @@ jobs:
             # 另一個 run 可能剛好先建好 PR，建立失敗時再確認一次
             gh pr create --draft -B "$BASE_BRANCH" -H "$CHANGELOG_BRANCH" \
               -t "docs: update changelog" \
-              -b "自動彙整各套件發版 tag 的 changelog 更新，每個 tag 一個 commit。定期 review 後 merge 即可。" \
+              -b "自動彙整各套件發版 tag 的 changelog 更新。定期 review 後 merge 即可。" \
               || [ -n "$(open_pr_number)" ]
           fi
