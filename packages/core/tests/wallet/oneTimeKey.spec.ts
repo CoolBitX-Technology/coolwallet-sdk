@@ -91,6 +91,45 @@ describe('usesOneTimeKey', () => {
   });
 });
 
+describe('usesOneTimeKey with a version the app has seen before', () => {
+  it.each([
+    [350, 349],
+    [351, 349],
+    [350, 338],
+  ])('refuses a card seen at %p that now reports %p', async (known, reported) => {
+    const { transport } = mockTransport({ versionResponse: version(reported) });
+    transport.knownSEVersion = known;
+    await expect(usesOneTimeKey(transport)).rejects.toThrow(`reports SE version ${reported}, lower than ${known}`);
+  });
+
+  it.each([
+    [350, 350, true],
+    [350, 351, true],
+    [351, 350, true],
+    [349, 349, false],
+    [349, 338, false],
+    [349, 350, true],
+  ])('accepts a card seen at %p that reports %p', async (known, reported, expected) => {
+    const { transport } = mockTransport({ versionResponse: version(reported) });
+    transport.knownSEVersion = known;
+    await expect(usesOneTimeKey(transport)).resolves.toBe(expected);
+  });
+
+  it('also refuses when the version comes from the cache', async () => {
+    const { transport } = mockTransport();
+    transport.knownSEVersion = 350;
+    transport.seVersion = 349;
+    await expect(usesOneTimeKey(transport, true)).rejects.toThrow('lower than 350');
+    expect(transport.request).not.toHaveBeenCalled();
+  });
+
+  it('does not apply to Go cards', async () => {
+    const { transport } = mockTransport({ cardType: CardType.Go });
+    transport.knownSEVersion = 350;
+    await expect(usesOneTimeKey(transport)).resolves.toBe(false);
+  });
+});
+
 describe('getCardOneTimeKey', () => {
   it('returns the key the card signed for this request', async () => {
     const { transport, challenges } = mockTransport();

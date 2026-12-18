@@ -137,6 +137,34 @@ describe('register', () => {
   });
 });
 
+describe('a card seen at 350 that reports 349', () => {
+  const downgraded = () => {
+    const card = mockCard({ seVersion: 349 });
+    card.transport.knownSEVersion = 350;
+    return card;
+  };
+
+  it('is refused by register before the pairing data is sent', async () => {
+    const { transport, of } = downgraded();
+    await expect(register(transport, app.publicKey, '123456', 'test', se.publicKey)).rejects.toThrow('lower than 350');
+    expect(of('10')).toHaveLength(0);
+  });
+
+  it('is refused by setSeed before the seed is sent', async () => {
+    const { transport, of } = downgraded();
+    await expect(setSeed(transport, appId, app.privateKey, seedHex, se.publicKey)).rejects.toThrow('lower than 350');
+    expect(of('2A')).toHaveLength(0);
+  });
+
+  it('is refused by getPairingPassword and the account key read', async () => {
+    const { transport, of } = downgraded();
+    await expect(getPairingPassword(transport, appId, app.privateKey)).rejects.toThrow('lower than 350');
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).rejects.toThrow('lower than 350');
+    expect(of('1A')).toHaveLength(0);
+    expect(of('2C')).toHaveLength(0);
+  });
+});
+
 describe('setSeed', () => {
   it('encrypts the seed to a one-time key on Pro SE 350', async () => {
     const { transport, of, order } = mockCard();
