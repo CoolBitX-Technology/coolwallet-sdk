@@ -55,7 +55,7 @@ jobs:
           # 每個 changelog commit 的 message 每行一個「docs: update changelog for <tag>」，列出它包含的 tag
           commit_prefix='docs: update changelog for '
 
-          # replay 時把上一個 PR 之後推上去的 commit 搬到 master 上：一律用 commit message 裡的 tag 重新產生，
+          # replay 時把上一個 PR merge 之後推上去的 commit 搬到 master 上：一律用 commit message 裡的 tag 重新產生，
           # 不用 cherry-pick，就不會卡在衝突。沒有 tag 的 commit（例如手動修改）會略過並發出警告
           replayed_tags=()
           replay_commits() { # replay_commits <from> <to>
@@ -139,7 +139,9 @@ jobs:
             git fetch origin "$BASE_BRANCH"
             remote_sha=$(git ls-remote --heads origin "$CHANGELOG_BRANCH" | cut -f1)
 
-            # mode：new（從 master 開新分支）/ reuse（沿用）/ replay（從 master 重開，只搬上一個 PR 之後的新 commit）
+            # mode：new（從 master 開新分支）/ reuse（沿用）/ replay（從 master 重開，只搬上一個 PR merge 之後的新 commit）
+            # 只有 merge 才從 master 重開：PR 被 close 時項目還沒進 master，沿用分支（下面會開新 PR）才不會遺失。
+            # 真的要丟掉累積的項目，就在 close PR 後手動刪掉分支，下一個 run 會從 master 重新開始
             mode=new
             if [ -n "$remote_sha" ]; then
               # 分支可能剛好在 ls-remote 之後被刪（merge 後自動刪分支），抓不到就重試
@@ -152,12 +154,12 @@ jobs:
                 --jq "$own_prs | .[0] // empty | .state + \" \" + .headRefOid")
               latest_state="${latest%% *}"
               latest_oid="${latest##* }"
-              if [ -z "$latest" ] || [ "$latest_state" = "OPEN" ]; then
-                mode=reuse
+              if [ -z "$latest" ] || [ "$latest_state" != "MERGED" ]; then
+                mode=reuse      # PR 開著、被 close，或還沒開過
               elif [ "$latest_oid" = "$remote_sha" ]; then
-                mode=new        # 上一個 PR 已 merge / close，分支沒有新 commit
+                mode=new        # 上一個 PR 已 merge，分支沒有新 commit
               elif git merge-base --is-ancestor "$latest_oid" "$remote_sha" 2>/dev/null; then
-                mode=replay     # PR merge / close 的同時有 run 推了新 commit
+                mode=replay     # PR merge 的同時有 run 推了新 commit
               else
                 mode=reuse      # 分支已被重開過（上一個 PR 的 commit 不在分支上）
               fi

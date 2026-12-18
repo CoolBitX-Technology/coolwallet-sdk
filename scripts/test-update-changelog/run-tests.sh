@@ -234,10 +234,14 @@ merge_open_pr                                  # headRefOid 凍結在這裡
 make_tag @coolwallet/qux@0.1.4 40
 cd "$T/seed" && git fetch -q origin && git checkout -q -B late "origin/$BR"
 printf '\n- feat: change for @coolwallet/qux@0.1.4 (#40)\n' >> packages/coin-qux/CHANGELOG.md
-git commit -qam "docs: update changelog for @coolwallet/qux@0.1.4" && git push -q origin "late:refs/heads/$BR"
+git commit -qam "docs: update changelog for @coolwallet/qux@0.1.4"
+# 手動修改：message 裡沒有 tag，無法重新產生，只能略過
+printf '\n- manual note\n' >> packages/coin-qux/CHANGELOG.md
+git commit -qam "docs: manual edit" && git push -q origin "late:refs/heads/$BR"
 make_tag @coolwallet/foo@2.1.3 27
 run_wf @coolwallet/foo@2.1.3; check "run 成功" $? 0
 check "log 顯示重開並搬 commit" "$(grep -c '從 master 重開並搬過去' "$T/runs/$RUN_N.log")" 1
+check "沒有 tag 的 commit 有警告" "$(grep -c '::warning::無法搬移' "$T/runs/$RUN_N.log")" 1
 check "搬來的項目和這次的合成 1 個 commit" "$(branch_ahead)" 1
 msg=$(git -C "$T/seed" log -1 --format=%B "origin/$BR")
 check "commit message 列出這次的 tag" "$(has "$msg" 'docs: update changelog for @coolwallet/foo@2.1.3')" yes
@@ -279,29 +283,30 @@ echo "⑮ 不合法的 ref（例如在 master 上手動觸發）要直接失敗"
 run_wf master; check "run 失敗" $? 1
 check "有錯誤訊息" "$(grep -c '::error::' "$T/runs/$RUN_N.log")" 1
 
-echo "⑯ PR close 的同時有 run 推了新 commit：從 tag 重新產生，不帶回被 close 的項目"
+echo "⑯ PR 被 close（沒有 merge）：沿用原分支並開新 PR，累積的項目不遺失"
 make_tag @coolwallet/foo@4.0.0-beta.0 200
 run_wf @coolwallet/foo@4.0.0-beta.0 >/dev/null
-set_pr_state CLOSED                            # headRefOid 凍結在這裡
+prs_before=$(own_prs)
+set_pr_state CLOSED
 make_tag @coolwallet/foo@4.0.0-beta.1 201
-cd "$T/seed" && git fetch -q origin && git checkout -q -B race "origin/$BR"
-# 模擬在 close 前看到 OPEN 的 run：接在被 close 的 PR 的 commit 後面加了新區塊
-awk 'NR == 3 { print "## 4.0.0-beta.1"; print "- feat: change for @coolwallet/foo@4.0.0-beta.1 (#201)"; print "" } { print }' \
-  packages/coin-foo/CHANGELOG.md > x && mv x packages/coin-foo/CHANGELOG.md
-git commit -qam "docs: update changelog for @coolwallet/foo@4.0.0-beta.1"
-# 手動改到被 close 的 PR 的項目：沒有 tag 可重新產生，只能略過
-sed -i.bak 's/(#200)$/(#200) edited/' packages/coin-foo/CHANGELOG.md && rm packages/coin-foo/CHANGELOG.md.bak
-git commit -qam "docs: manual edit" && git push -q origin "race:refs/heads/$BR"
+run_wf @coolwallet/foo@4.0.0-beta.1; check "run 成功" $? 0
+check "log 顯示沿用既有分支" "$(grep -c '沿用既有分支' "$T/runs/$RUN_N.log")" 1
+c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
+check "被 close 的 PR 的項目還在" "$(block "$c" '## 4.0.0-beta.0' | grep -c '(#200)$')" 1
+check "這次的項目也在" "$(block "$c" '## 4.0.0-beta.1' | grep -c '(#201)$')" 1
+check "開了新 PR" "$(own_prs)" $((prs_before + 1))
+check "只有 1 個開著" "$(own_open_prs)" 1
+check "分支上的 commit 都有簽章" "$(unsigned)" 0
+
+echo "⑯-2 close 後手動刪掉分支：從 master 重新開始，丟掉累積的項目"
+set_pr_state CLOSED
+git -C "$T/seed" push -q origin --delete "$BR"
 make_tag @coolwallet/foo@4.0.0-beta.2 202
 run_wf @coolwallet/foo@4.0.0-beta.2; check "run 成功" $? 0
-check "log 顯示從 tag 重新產生" "$(grep -c '從 @coolwallet/foo@4.0.0-beta.1 重新產生' "$T/runs/$RUN_N.log")" 1
-check "無法重新產生的 commit 有警告" "$(grep -c '::warning::無法搬移' "$T/runs/$RUN_N.log")" 1
 c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
-check "close 前推的項目有搬過來" "$(block "$c" '## 4.0.0-beta.1' | grep -c '(#201)$')" 1
-check "這次的項目也在" "$(block "$c" '## 4.0.0-beta.2' | grep -c '(#202)$')" 1
-check "被 close 的 PR 的項目沒有帶過來" "$(grep -c '(#200)' <<< "$c")" 0
 check "分支只領先 master 1 個 commit" "$(branch_ahead)" 1
-check "搬過來的 commit 也有簽章" "$(unsigned)" 0
+check "刪掉的項目沒有帶回來" "$(grep -c '(#20[01])' <<< "$c")" 0
+check "這次的項目在" "$(block "$c" '## 4.0.0-beta.2' | grep -c '(#202)$')" 1
 check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
 make_tag @coolwallet/bar@4.0.1 203
 run_wf @coolwallet/bar@4.0.1; check "下一個 run 不會卡住" $? 0
