@@ -1,4 +1,4 @@
-import { getAddressByPublicKey } from '../addressUtils';
+import { getAddressByPublicKey } from '../../src/utils/addressUtils';
 
 describe('Test TON SDK', () => {
   it('Test getAddressByPublicKey', async () => {

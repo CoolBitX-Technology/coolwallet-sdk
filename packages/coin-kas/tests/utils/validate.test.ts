@@ -1,4 +1,4 @@
-import { Transaction } from '../../transaction';
+import { Transaction } from '../../src/transaction';
 import {
   validateAmountCanDisplayOnProCard,
   validateChange,
@@ -6,7 +6,7 @@ import {
   validateInputs,
   validateOutputs,
   validateTransaction,
-} from '../validate';
+} from '../../src/utils/validate';
 import {
   testInputWithInvalidInputPublicKey,
   testInputWithoutTxId,

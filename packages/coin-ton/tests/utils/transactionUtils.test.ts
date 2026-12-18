@@ -1,4 +1,4 @@
-import { finalizeTransferTransaction } from '../transactionUtils';
+import { finalizeTransferTransaction } from '../../src/utils/transactionUtils';
 
 describe('Test TON SDK', () => {
   it('Test composeFinalTransaction', async () => {

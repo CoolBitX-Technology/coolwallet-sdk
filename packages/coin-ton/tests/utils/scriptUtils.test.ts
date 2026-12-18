@@ -1,4 +1,4 @@
-import { getArgument, getTransferTokenArgument, saveBitAsByte } from '../scriptUtils';
+import { getArgument, getTransferTokenArgument, saveBitAsByte } from '../../src/utils/scriptUtils';
 
 describe('Test TON SDK', () => {
   describe('Test saveBitAsByte', () => {

@@ -1,5 +1,5 @@
-import { TxData, Input, Output, Change, ScriptType } from '../../config/types';
-import { Transaction } from '../../transaction';
+import { TxData, Input, Output, Change, ScriptType } from '../../src/config/types';
+import { Transaction } from '../../src/transaction';
 
 // input
 export const testNormalInput: Input = {
