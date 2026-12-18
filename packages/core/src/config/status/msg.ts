@@ -107,6 +107,10 @@ const RENUMBERED_MSG: MsgTable = {
   _6917: 'register data backup is pending; recover or reset it before changing the pair password',
   // 692x backup
   _6920: 'backup data contains an unknown key type',
+  // 695x one-time key exchange, from Pro SE 350
+  _6950: 'no one-time key is ready: get a new one and send the command again',
+  _6951: 'the app one-time public key is not a valid uncompressed point',
+  _6952: 'register must be sent encrypted (P1 = 01)',
   // 6A0x script loading
   _6A01: 'script signature verification failed',
   _6A02: 'script header is too short',

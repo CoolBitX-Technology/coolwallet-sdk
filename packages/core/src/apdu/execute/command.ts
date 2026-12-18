@@ -19,6 +19,13 @@ export const commands = {
     P1: undefined,
     P2: '00',
   },
+  // Pro SE 350 and later: returns a signed one-time public key for the next register or setSeed.
+  GET_EPHEMERAL_KEY: {
+    CLA: '80',
+    INS: '58',
+    P1: '00',
+    P2: '00',
+  },
   CHANGE_PAIR_PWD: {
     CLA: '80',
     INS: '12',
