@@ -101,6 +101,9 @@ jobs:
             if [ -n "$remote_sha" ]; then
               # 分支可能剛好在 ls-remote 之後被刪（merge 後自動刪分支），抓不到就重試
               git fetch origin "+refs/heads/$CHANGELOG_BRANCH:refs/remotes/origin/$CHANGELOG_BRANCH" || continue
+              # 改用實際抓到的 sha：ls-remote 之後分支可能又被別的 run 重設，舊 sha 不一定在本機。
+              # 之後的 checkout、replay 範圍和 push lease 都以這個 sha 為準
+              remote_sha=$(git rev-parse "refs/remotes/origin/$CHANGELOG_BRANCH")
               latest=$(gh pr list --head "$CHANGELOG_BRANCH" --base "$BASE_BRANCH" --state all --limit 20 \
                 --json state,headRefOid,isCrossRepository \
                 --jq "$own_prs | .[0] // empty | .state + \" \" + .headRefOid")
