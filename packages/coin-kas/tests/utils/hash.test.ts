@@ -1,4 +1,4 @@
-import { calculateSigHash, getTransferArgumentBuffer, getUtxoArgumentBuffer, SIGHASH_ALL } from '../hash';
+import { calculateSigHash, getTransferArgumentBuffer, getUtxoArgumentBuffer, SIGHASH_ALL } from '../../src/utils/hash';
 import {
   testMaxTransaction,
   testSendToV1AddressTransaction,

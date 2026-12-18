@@ -1,4 +1,4 @@
-import { checkTransferTokenTransaction, checkTransferTransaction } from '../checkParams';
+import { checkTransferTokenTransaction, checkTransferTransaction } from '../../src/utils/checkParams';
 import { addressBalanceToAddress, addressBalanceTransactions } from './addressBalanceTestData';
 
 describe('Test checkParams transfer inputs layout', () => {
