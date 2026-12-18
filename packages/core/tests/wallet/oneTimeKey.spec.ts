@@ -183,6 +183,15 @@ describe('getCardOneTimeKey', () => {
     await expect(getCardOneTimeKey(transport, SEPublicKey)).rejects.toThrow('not signed by this card');
   });
 
+  it('rejects a key that is not on the curve even when the card key signed it', async () => {
+    const offCurve = '04' + '11'.repeat(64);
+    const { transport } = mockTransport({
+      keyResponse: (challenge) =>
+        '01' + offCurve + signOneTimeKey({ cardId, challenge, oneTimeKey: offCurve }) + '9000',
+    });
+    await expect(getCardOneTimeKey(transport, SEPublicKey)).rejects.toThrow('not signed by this card');
+  });
+
   it('rejects an unknown key type', async () => {
     const { transport } = mockTransport({
       keyResponse: (challenge) =>

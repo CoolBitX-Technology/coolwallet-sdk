@@ -117,7 +117,13 @@ export const getCardOneTimeKey = async (transport: Transport, SEPublicKey: strin
  * @returns {{ publicKey: string, privateKey: string }} uncompressed public key and 32-byte private key, in hex
  */
 export const newAppOneTimeKey = (): { publicKey: string; privateKey: string } => {
-  const keyPair = secp256k1.genKeyPair();
+  // crypto.randomBytes, like the rest of core: elliptic's own generator needs getRandomValues, which is
+  // not there in every React Native setup.
+  let keyPair = secp256k1.keyFromPrivate(crypto.randomBytes(32));
+  // 32 random bytes are outside the valid range about once in 2^128 tries.
+  while (!keyPair.validate().result) {
+    keyPair = secp256k1.keyFromPrivate(crypto.randomBytes(32));
+  }
   return {
     publicKey: keyPair.getPublic(false, 'hex'),
     privateKey: keyPair.getPrivate('hex').padStart(64, '0'),
