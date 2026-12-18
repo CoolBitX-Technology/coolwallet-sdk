@@ -64,9 +64,11 @@ const mockCard = ({
           return appId + '9000';
         case '1A': {
           const recipient = oneTime ? data.slice(0, PUBLIC_KEY_HEX) : app.publicKey;
+          if (!signedByApp('1A', data)) return '6904';
           return ECIESenc(recipient, pairingPassword) + '9000';
         }
         case '2C':
+          if (!signedByApp('2C', data)) return '6904';
           accountKeyRecipient = oneTime ? data.slice(0, PUBLIC_KEY_HEX) : app.publicKey;
           return '9000';
         case '98':
@@ -79,6 +81,20 @@ const mockCard = ({
   const of = (ins: string) => sent.filter((apdu) => apdu.ins === ins);
   const order = () => sent.map((apdu) => apdu.ins);
   return { transport, of, order };
+};
+
+// What the card checks: the app signs header || data || nonce, and the data includes the app's one-time key.
+const signedByApp = (ins: string, data: string): boolean => {
+  const signedData = data.slice(0, -SIGNED_TAIL_HEX);
+  const der = data.slice(-144).replace(/^(00)+/, '');
+  const digest = createHash('sha256')
+    .update(Buffer.from('80' + ins + '0000' + signedData + nonce, 'hex'))
+    .digest();
+  try {
+    return secp256k1.keyFromPublic(app.publicKey, 'hex').verify(digest, der);
+  } catch (e) {
+    return false;
+  }
 };
 
 const decrypts = (privateKey: string, payload: string) => {
@@ -235,6 +251,24 @@ describe('getPublicKeyByPath', () => {
     await expect(getPublicKeyByPath(transport, appId, app.privateKey, path, false)).resolves.toBe(accountKey);
     expect(of('2C')).toHaveLength(1);
     expect(of('98')).toHaveLength(3);
+  });
+
+  it('lets a read finish when another call authorizes while it waits for the card', async () => {
+    const { transport } = mockCard();
+    const request = transport.request;
+    let second: Promise<string> | undefined;
+    transport.request = jest.fn(async (command: string, packets: string) => {
+      const reply = await request(command, packets);
+      // The first 8098 has been answered; start a second call before the first one gets the reply.
+      if (command.slice(6, 8) === '98' && !second) {
+        second = getPublicKeyByPath(transport, appId, app.privateKey, path);
+        // Its result is checked below; this only keeps a failure from surfacing as an unhandled rejection.
+        second.catch(() => undefined);
+      }
+      return reply;
+    });
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    await expect(second).resolves.toBe(accountKey);
   });
 
   it('keeps the old flow on Pro SE 349', async () => {
