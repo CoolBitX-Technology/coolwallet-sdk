@@ -8,6 +8,7 @@ import * as crypto from '../crypto/index';
 import { mcu } from '..';
 import { getCommandSignature } from '../setting/auth';
 import { GO_CHANGE_PAIR_PWD_SE_VERSION } from '../info';
+import { getCardOneTimeKey, newAppOneTimeKey, usesOneTimeKey } from './oneTimeKey';
 
 /**
  * @param {Transport} transport
@@ -51,7 +52,11 @@ export const register = async (
 
   const supportEncryptedRegister = true;
   if (supportEncryptedRegister) {
-    data = crypto.encryption.ECIESenc(SEPublicKey, data);
+    // Pro SE 350 and later only decrypt with a one-time key, good for this one attempt.
+    const recipientKey = (await usesOneTimeKey(transport))
+      ? await getCardOneTimeKey(transport, SEPublicKey)
+      : SEPublicKey;
+    data = crypto.encryption.ECIESenc(recipientKey, data);
     P1 = '01';
   }
   const {
@@ -182,19 +187,34 @@ export const getPairingPassword = async (transport: Transport, appId: string, ap
   if (transport.cardType === CardType.Go) {
     throw new SDKError(getPairingPassword.name, 'CoolWallet Go does not support this command.');
   }
-  const signature = await getCommandSignature(transport, appId, appPrivKey, commands.GET_PAIR_PWD);
-  const { outputData: encryptedPassword } = await executeCommand(
+  // Pro SE 350 and later encrypt the reply to a key made for this request; earlier cards use the pairing key.
+  const oneTimeKey = (await usesOneTimeKey(transport)) ? newAppOneTimeKey() : undefined;
+  const signature = await getCommandSignature(
+    transport,
+    appId,
+    appPrivKey,
+    commands.GET_PAIR_PWD,
+    oneTimeKey?.publicKey
+  );
+  const {
+    outputData: encryptedPassword,
+    statusCode,
+    msg,
+  } = await executeCommand(
     transport,
     commands.GET_PAIR_PWD,
     target.SE,
-    signature,
+    (oneTimeKey?.publicKey ?? '') + signature,
     undefined,
     undefined
   );
 
   // const encryptedPassword = await apdu.pairing.getPairingPassword(transport, signature, forceUseSC);
   await mcu.control.powerOff(transport);
-  let password = crypto.encryption.ECIESDec(appPrivKey, encryptedPassword);
+  if (statusCode !== CODE._9000) {
+    throw new APDUError(commands.GET_PAIR_PWD, statusCode, msg);
+  }
+  let password = crypto.encryption.ECIESDec(oneTimeKey?.privateKey ?? appPrivKey, encryptedPassword);
   if (!password) throw new SDKError(getPairingPassword.name, `password error, your password: ${password}`);
   password = password.replace(/f/gi, '');
   return password;

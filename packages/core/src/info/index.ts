@@ -36,6 +36,9 @@ export const GO_SIGNING_ONLY_SE_VERSION = 100;
 // changePairPwd (0x12) is supported from Go SE 103. Pro does not support it.
 export const GO_CHANGE_PAIR_PWD_SE_VERSION = 103;
 
+// From Pro SE 350 the card only takes pairing data and seeds encrypted to a one-time key (8058). Go is unchanged.
+export const PRO_ONE_TIME_KEY_SE_VERSION = 350;
+
 /**
  * Whether the card is a CoolWallet Go running the signing-only firmware.
  * Pro SE versions are above 100 as well, so the card type must be checked first.

@@ -1,12 +1,32 @@
 import { setting, apdu, crypto, wallet } from '../index';
 import Transport from '../transport';
 import { commands } from '../apdu/execute/command';
+import { newAppOneTimeKey, usesOneTimeKey } from '../wallet/oneTimeKey';
 
 const bip32 = require('bip32');
 
+// Pro SE 350 and later encrypt account keys to the key sent with the last authorization, not to the
+// pairing key. The matching private key is kept here until the next authorization on that transport.
+const accountKeyDecryptionKeys = new WeakMap<Transport, string>();
+
 const authGetKey = async (transport: Transport, appId: string, appPrivateKey: string) => {
-  const signature = await setting.auth.getCommandSignature(transport, appId, appPrivateKey, commands.AUTH_EXT_KEY);
-  return wallet.secret.authGetExtendedKey(transport, signature);
+  accountKeyDecryptionKeys.delete(transport);
+  // The version may come from the cache: this command sends no secret, and the card rejects the wrong form.
+  if (!(await usesOneTimeKey(transport, true))) {
+    const signature = await setting.auth.getCommandSignature(transport, appId, appPrivateKey, commands.AUTH_EXT_KEY);
+    return wallet.secret.authGetExtendedKey(transport, signature);
+  }
+  const oneTimeKey = newAppOneTimeKey();
+  const signature = await setting.auth.getCommandSignature(
+    transport,
+    appId,
+    appPrivateKey,
+    commands.AUTH_EXT_KEY,
+    oneTimeKey.publicKey
+  );
+  const authorized = await wallet.secret.authGetExtendedKey(transport, oneTimeKey.publicKey + signature);
+  if (authorized) accountKeyDecryptionKeys.set(transport, oneTimeKey.privateKey);
+  return authorized;
 };
 
 /**
@@ -21,7 +41,9 @@ export const getPublicKeyByPath = async (
 ): Promise<string> => {
   if (authFirst) await authGetKey(transport, appId, appPrivateKey);
   const response = await wallet.secret.getAccountExtendedKey(transport, path);
-  const decryptedData = crypto.encryption.ECIESDec(appPrivateKey, response);
+  // The card keeps encrypting to the key of the last authorization, so a read with authFirst = false still needs it.
+  const oneTimePrivateKey = accountKeyDecryptionKeys.get(transport);
+  const decryptedData = crypto.encryption.ECIESDec(oneTimePrivateKey ?? appPrivateKey, response);
   if (!decryptedData) throw Error('Decryption Failed');
   return decryptedData;
 };

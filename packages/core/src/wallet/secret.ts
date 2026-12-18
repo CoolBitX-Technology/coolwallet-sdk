@@ -7,12 +7,14 @@ import { SDKError, APDUError } from '../error/errorHandle';
 import * as setting from '../setting/index';
 import Transport, { CardType } from '../transport';
 import { error } from '..';
+import { getCardOneTimeKey, usesOneTimeKey } from './oneTimeKey';
 
 /**
  * TODO
  * Authorization for requesting account keys
  * @param {Transport} transport
- * @param {string} signature
+ * @param {string} signature appId and command signature. On Pro SE 350 and later the app's one-time
+ * public key goes in front, and it is part of the signed data (see coin/derive).
  * @return { Promise<boolean> }
  */
 export const authGetExtendedKey = async (transport: Transport, signature: string): Promise<boolean> => {
@@ -127,7 +129,11 @@ export async function setSeed(
     if (!SEPublicKey) {
       throw new SDKError(setSeed.name, 'SEPublicKey can not be undefined');
     }
-    const encryptedSeed = crypto.encryption.ECIESenc(SEPublicKey, seedHex);
+    // Pro SE 350 and later only decrypt with a one-time key, good for this one attempt.
+    const recipientKey = (await usesOneTimeKey(transport))
+      ? await getCardOneTimeKey(transport, SEPublicKey)
+      : SEPublicKey;
+    const encryptedSeed = crypto.encryption.ECIESenc(recipientKey, seedHex);
     const signature = await setting.auth.getCommandSignature(
       transport,
       appId,

@@ -1,0 +1,217 @@
+import { createHash } from 'crypto';
+import { ec as EC } from 'elliptic';
+import { CardType, Transport } from '../../src';
+import { getPublicKeyByPath } from '../../src/coin/derive';
+import { ECIESDec, ECIESenc } from '../../src/crypto/encryptions';
+import { getPairingPassword, register } from '../../src/wallet/client';
+import { setSeed } from '../../src/wallet/secret';
+
+const secp256k1 = new EC('secp256k1');
+const hex = (key: EC.KeyPair) => ({
+  publicKey: key.getPublic(false, 'hex'),
+  privateKey: key.getPrivate('hex').padStart(64, '0'),
+});
+// KEY_SE_TRANS, the app's pairing key, and the key the card makes for one 8058.
+const se = hex(secp256k1.keyFromPrivate('22'.repeat(32)));
+const app = hex(secp256k1.keyFromPrivate('11'.repeat(32)));
+const cardOneTime = hex(secp256k1.keyFromPrivate('33'.repeat(32)));
+
+const appId = 'ab'.repeat(20);
+const cardId = Buffer.from('CWP123456', 'ascii').toString('hex');
+const nonce = '0102030405060708';
+const pairingPassword = 'ff123456';
+const accountKey = '02' + '5a'.repeat(32) + '6b'.repeat(32);
+const seedHex = 'c0'.repeat(64);
+const path = '328000002C8000003C80000000';
+
+const PUBLIC_KEY_HEX = 130;
+// appId (20 bytes) and the command signature padded to 72 bytes
+const SIGNED_TAIL_HEX = 40 + 144;
+
+type Sent = { ins: string; p1: string; data: string };
+
+const mockCard = ({
+  seVersion = 350,
+  versionResponse,
+  signer = se.privateKey,
+}: { seVersion?: number; versionResponse?: string; signer?: string } = {}) => {
+  const sent: Sent[] = [];
+  const oneTime = seVersion >= 350;
+  // The key from the last 802C, which 8098 encrypts to.
+  let accountKeyRecipient = app.publicKey;
+  const transport = {
+    cardType: CardType.Pro,
+    request: jest.fn(async (command: string, packets: string) => {
+      // command = pid(00) cmdLen(09) CLA INS P1 P2 ...; packets end with a 1-byte checksum
+      const ins = command.slice(6, 8).toUpperCase();
+      const data = packets.slice(0, -2);
+      sent.push({ ins, p1: command.slice(8, 10), data });
+      switch (ins) {
+        case '52':
+          return versionResponse ?? seVersion.toString(16).padStart(4, '0') + '9000';
+        case 'CA':
+          return cardId + '9000';
+        case '54':
+          return nonce + '9000';
+        case '58': {
+          if (!oneTime) return '6D00';
+          const digest = createHash('sha256')
+            .update(Buffer.from(Buffer.from('CW-EPH-1').toString('hex') + cardId + data + cardOneTime.publicKey, 'hex'))
+            .digest();
+          return '01' + cardOneTime.publicKey + secp256k1.keyFromPrivate(signer).sign(digest).toDER('hex') + '9000';
+        }
+        case '10':
+          return appId + '9000';
+        case '1A': {
+          const recipient = oneTime ? data.slice(0, PUBLIC_KEY_HEX) : app.publicKey;
+          return ECIESenc(recipient, pairingPassword) + '9000';
+        }
+        case '2C':
+          accountKeyRecipient = oneTime ? data.slice(0, PUBLIC_KEY_HEX) : app.publicKey;
+          return '9000';
+        case '98':
+          return ECIESenc(accountKeyRecipient, accountKey) + '9000';
+        default:
+          return '9000';
+      }
+    }),
+  } as unknown as Transport;
+  const of = (ins: string) => sent.filter((apdu) => apdu.ins === ins);
+  const order = () => sent.map((apdu) => apdu.ins);
+  return { transport, of, order };
+};
+
+const decrypts = (privateKey: string, payload: string) => {
+  try {
+    return ECIESDec(privateKey, payload);
+  } catch (e) {
+    return undefined;
+  }
+};
+
+beforeAll(() => {
+  jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+describe('register', () => {
+  it('encrypts to a one-time key on Pro SE 350', async () => {
+    const { transport, of, order } = mockCard();
+    await expect(register(transport, app.publicKey, '123456', 'test', se.publicKey)).resolves.toBe(appId);
+    expect(order().indexOf('58')).toBeLessThan(order().indexOf('10'));
+    const [apdu] = of('10');
+    expect(apdu.p1).toBe('01');
+    expect(decrypts(cardOneTime.privateKey, apdu.data)?.slice(0, 8).toUpperCase()).toBe('FF123456');
+    expect(decrypts(se.privateKey, apdu.data)).toBeUndefined();
+  });
+
+  it('gets a new one-time key for every attempt', async () => {
+    const { transport, of } = mockCard();
+    await register(transport, app.publicKey, '123456', 'test', se.publicKey);
+    await register(transport, app.publicKey, '123456', 'test', se.publicKey);
+    expect(of('58')).toHaveLength(2);
+    expect(of('58')[0].data).not.toBe(of('58')[1].data);
+  });
+
+  it('keeps the old flow on Pro SE 349', async () => {
+    const { transport, of } = mockCard({ seVersion: 349 });
+    await register(transport, app.publicKey, '123456', 'test', se.publicKey);
+    expect(of('58')).toHaveLength(0);
+    const [apdu] = of('10');
+    expect(apdu.p1).toBe('01');
+    expect(decrypts(se.privateKey, apdu.data)?.slice(0, 8).toUpperCase()).toBe('FF123456');
+  });
+
+  it('sends nothing when the one-time key is not signed by the card', async () => {
+    const { transport, of } = mockCard({ signer: '55'.repeat(32) });
+    await expect(register(transport, app.publicKey, '123456', 'test', se.publicKey)).rejects.toThrow(
+      'not signed by this card'
+    );
+    expect(of('10')).toHaveLength(0);
+  });
+
+  it('sends nothing when the version cannot be read', async () => {
+    const { transport, of } = mockCard({ versionResponse: '6F00' });
+    await expect(register(transport, app.publicKey, '123456', 'test', se.publicKey)).rejects.toThrow();
+    expect(of('10')).toHaveLength(0);
+  });
+});
+
+describe('setSeed', () => {
+  it('encrypts the seed to a one-time key on Pro SE 350', async () => {
+    const { transport, of, order } = mockCard();
+    await setSeed(transport, appId, app.privateKey, seedHex, se.publicKey);
+    expect(order().indexOf('58')).toBeLessThan(order().indexOf('2A'));
+    expect(order().indexOf('54')).toBeLessThan(order().indexOf('2A'));
+    const payload = of('2A')[0].data.slice(0, -SIGNED_TAIL_HEX);
+    expect(decrypts(cardOneTime.privateKey, payload)).toBe(seedHex);
+    expect(decrypts(se.privateKey, payload)).toBeUndefined();
+  });
+
+  it('keeps the old flow on Pro SE 349', async () => {
+    const { transport, of } = mockCard({ seVersion: 349 });
+    await setSeed(transport, appId, app.privateKey, seedHex, se.publicKey);
+    expect(of('58')).toHaveLength(0);
+    expect(decrypts(se.privateKey, of('2A')[0].data.slice(0, -SIGNED_TAIL_HEX))).toBe(seedHex);
+  });
+
+  it('does not send the seed when the one-time key is not signed by the card', async () => {
+    const { transport, of } = mockCard({ signer: '55'.repeat(32) });
+    await expect(setSeed(transport, appId, app.privateKey, seedHex, se.publicKey)).rejects.toThrow(
+      'not signed by this card'
+    );
+    expect(of('2A')).toHaveLength(0);
+  });
+
+  it('does not send the seed when the version cannot be read', async () => {
+    const { transport, of } = mockCard({ versionResponse: '6F00' });
+    await expect(setSeed(transport, appId, app.privateKey, seedHex, se.publicKey)).rejects.toThrow();
+    expect(of('2A')).toHaveLength(0);
+  });
+});
+
+describe('getPairingPassword', () => {
+  it('sends a new app key with every request on Pro SE 350', async () => {
+    const { transport, of } = mockCard();
+    await expect(getPairingPassword(transport, appId, app.privateKey)).resolves.toBe('123456');
+    await expect(getPairingPassword(transport, appId, app.privateKey)).resolves.toBe('123456');
+    const [first, second] = of('1A').map((apdu) => apdu.data);
+    expect(first).toHaveLength(PUBLIC_KEY_HEX + SIGNED_TAIL_HEX);
+    expect(first.slice(0, 2)).toBe('04');
+    expect(first.slice(0, PUBLIC_KEY_HEX)).not.toBe(app.publicKey);
+    expect(first.slice(0, PUBLIC_KEY_HEX)).not.toBe(second.slice(0, PUBLIC_KEY_HEX));
+  });
+
+  it('keeps the old flow on Pro SE 349', async () => {
+    const { transport, of } = mockCard({ seVersion: 349 });
+    await expect(getPairingPassword(transport, appId, app.privateKey)).resolves.toBe('123456');
+    expect(of('1A')[0].data).toHaveLength(SIGNED_TAIL_HEX);
+  });
+});
+
+describe('getPublicKeyByPath', () => {
+  it('sends a new app key with every authorization on Pro SE 350', async () => {
+    const { transport, of } = mockCard();
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    const [first, second] = of('2C').map((apdu) => apdu.data);
+    expect(first).toHaveLength(PUBLIC_KEY_HEX + SIGNED_TAIL_HEX);
+    expect(first.slice(0, PUBLIC_KEY_HEX)).not.toBe(second.slice(0, PUBLIC_KEY_HEX));
+  });
+
+  it('reads several keys after one authorization', async () => {
+    const { transport, of } = mockCard();
+    await getPublicKeyByPath(transport, appId, app.privateKey, path);
+    // the card keeps encrypting to the key of that authorization
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path, false)).resolves.toBe(accountKey);
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path, false)).resolves.toBe(accountKey);
+    expect(of('2C')).toHaveLength(1);
+    expect(of('98')).toHaveLength(3);
+  });
+
+  it('keeps the old flow on Pro SE 349', async () => {
+    const { transport, of } = mockCard({ seVersion: 349 });
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    expect(of('2C')[0].data).toHaveLength(SIGNED_TAIL_HEX);
+  });
+});
