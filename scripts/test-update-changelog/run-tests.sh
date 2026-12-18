@@ -238,6 +238,7 @@ check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
 
 echo "⑬ 一次 12 個 tag 並行（模擬 beta-publish 大量發版）"
 pkgs=(foo bar qux); start=$RUN_N
+api_commits_before=$(grep -c 'git/commits --input' "$T/state/calls.log")
 for i in $(seq 1 12); do make_tag "@coolwallet/${pkgs[$((i % 3))]}@3.0.$i" $((100 + i)); done
 before=$(branch_ahead)
 for i in $(seq 1 12); do run_at $((start + i)) "@coolwallet/${pkgs[$((i % 3))]}@3.0.$i" & done
@@ -249,7 +250,10 @@ check "12 筆項目都在" "$(grep -cE '\(#1(0[1-9]|1[0-2])\)$' <<< "$all")" 12
 check "仍然只有 1 個開著的 PR" "$(own_open_prs)" 1
 check "分支上的 commit 都有簽章（含 ⑫ 搬過來的）" "$(unsigned)" 0
 logs=(); for i in $(seq $((start + 1)) $RUN_N); do logs+=("$T/runs/$i.log"); done
-echo "  ℹ️ 推送重試次數：$(retries "${logs[@]}")，單一 run 最多嘗試 $(cat "${logs[@]}" | grep -oE 'Attempt [0-9]+' | awk '{print $2}' | sort -n | tail -1) 次"
+api_commits=$(( $(grep -c 'git/commits --input' "$T/state/calls.log") - api_commits_before ))
+# 建物件前會先比對分支：重試時分支已被別的 run 更新，就不會白建 tree / commit
+check "有 run 在建物件前就發現分支已更新" "$(cat "${logs[@]}" | grep -c '分支已被其他 run 更新' | awk '{print ($1 > 0) ? "yes" : "no"}')" yes
+echo "  ℹ️ 推送重試次數：$(retries "${logs[@]}")，API 建 commit $api_commits 次，單一 run 最多嘗試 $(cat "${logs[@]}" | grep -oE 'Attempt [0-9]+' | awk '{print $2}' | sort -n | tail -1) 次"
 
 echo "⑭ 一直推不上去：用完重試次數要失敗"
 touch "$T/state/ref_fail"   # updateRefs 一律被拒

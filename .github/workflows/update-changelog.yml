@@ -94,6 +94,13 @@ jobs:
             local expected="$1" tip="" c parent ptree tree status path mode
             local -a exclude=("origin/$BASE_BRANCH")
             [ -n "$expected" ] && exclude+=("$expected")
+            # 建物件前先用 git protocol（不算 API 額度）確認分支沒被別的 run 推過：
+            # 大量 tag 並行時，搶輸的 run 不必白建 tree / commit，避免撞到 GitHub 的 secondary rate limit
+            local current
+            current=$(git ls-remote origin "refs/heads/$CHANGELOG_BRANCH" | cut -f1) || return 1
+            if [ "$current" != "$expected" ]; then
+              echo "↪️ 分支已被其他 run 更新，重新來過"; return 1
+            fi
             for c in $(git rev-list --reverse HEAD --not "${exclude[@]}"); do
               if [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -ne 2 ]; then
                 echo "::error::$c 不是只有一個 parent，無法用 API 重建"; return 1
@@ -141,7 +148,8 @@ jobs:
           nothing_to_do=false      # 沒有變更、也沒有東西要推
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
             if [ "$attempt" -gt 1 ]; then
-              sleep $((RANDOM % 10 + 3))
+              # 重試越多次等越久（上限約 30 秒），讓並行的 run 錯開，也給 API rate limit 時間恢復
+              sleep $(( (attempt < 10 ? attempt : 10) * 2 + RANDOM % 10 ))
             fi
             echo "── Attempt $attempt/$MAX_ATTEMPTS"
             git cherry-pick --abort 2>/dev/null || true
