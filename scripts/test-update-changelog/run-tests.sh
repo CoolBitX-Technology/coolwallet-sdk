@@ -5,7 +5,7 @@
 # 需要：git、jq、python3、ruby（只用來解析 workflow YAML）
 #
 # 做法：在暫存目錄建一個 bare repo 當 origin，用 fake-gh.py 取代 gh CLI（PR 狀態存在 JSON 檔，
-# 並用真的 jq 執行 workflow 裡的 --jq），再把 workflow YAML 裡兩個 run step 抽出來，
+# 並用真的 jq 執行 workflow 裡的 --jq；建 commit / 更新分支的 API 也由它直接寫進 bare repo），再把 workflow YAML 裡兩個 run step 抽出來，
 # 對每個 tag 模擬一次 Actions run（clone → checkout tag → 執行 step）。不會連到 GitHub，
 # 也不會動到使用者自己的 git 設定（GIT_CONFIG_GLOBAL 指向暫存檔）。
 # 全部通過會刪掉暫存目錄；失敗或設 KEEP_SANDBOX=1 時保留，方便看 runs/*.log。
@@ -97,6 +97,8 @@ own_prs()        { jq '[.[] | select(.cross | not)] | length' "$T/state/prs.json
 retries()        { cat "$@" | grep -cE '── Attempt ([2-9]|[1-9][0-9])/'; }
 rcs()            { local s=""; for i in $(seq "$1" "$2"); do s+=$(cat "$T/runs/$i.rc"); done; echo "$s"; }
 zeros()          { printf '0%.0s' $(seq 1 "$1"); }
+# 分支上不是經由 API 建立（= 沒有簽章）的 commit 數；fake-gh 把 API 建的 commit 的 committer 設成 GitHub
+unsigned()       { git -C "$T/seed" fetch -q origin; git -C "$T/seed" log --format=%cn "origin/master..origin/$BR" | grep -cvx GitHub; }
 
 check() { # check <描述> <實際> <預期>
   if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); echo "  ✅ $1"
@@ -114,6 +116,7 @@ check "標題是 ## 2.1.0 (beta)" "$(has "$c" '## 2.1.0 (beta)')" yes
 check "沒有誤寫成正式版 ## 2.1.0" "$(has "$c" '## 2.1.0')" no
 check "開了 1 個 PR" "$(own_prs)" 1
 check "PR 是草稿" "$(jq -r '.[0].draft' "$T/state/prs.json")" true
+check "分支上的 commit 都經由 API 建立（有簽章）" "$(unsigned)" 0
 
 echo "② 另一個套件的 tag：沿用同一分支，不開新 PR"
 make_tag @coolwallet/bar@1.0.1 11
@@ -244,18 +247,20 @@ check "分支多了 12 個 commit" "$(( $(branch_ahead) - before ))" 12
 all=$(for p in coin-foo coin-bar coin-qux; do file_on_branch packages/$p/CHANGELOG.md; done)
 check "12 筆項目都在" "$(grep -cE '\(#1(0[1-9]|1[0-2])\)$' <<< "$all")" 12
 check "仍然只有 1 個開著的 PR" "$(own_open_prs)" 1
+check "分支上的 commit 都有簽章（含 ⑫ 搬過來的）" "$(unsigned)" 0
 logs=(); for i in $(seq $((start + 1)) $RUN_N); do logs+=("$T/runs/$i.log"); done
 echo "  ℹ️ 推送重試次數：$(retries "${logs[@]}")，單一 run 最多嘗試 $(cat "${logs[@]}" | grep -oE 'Attempt [0-9]+' | awk '{print $2}' | sort -n | tail -1) 次"
 
 echo "⑭ 一直推不上去：用完重試次數要失敗"
-printf '#!/bin/bash\nwhile read o n r; do [ "$r" = "refs/heads/%s" ] && { echo rejected >&2; exit 1; }; done; exit 0\n' "$BR" > "$T/origin.git/hooks/pre-receive"
-chmod +x "$T/origin.git/hooks/pre-receive"
+touch "$T/state/ref_fail"   # updateRefs 一律被拒
+tip=$(branch_tip)
 sed 's/^\( *\)MAX_ATTEMPTS=30$/\1MAX_ATTEMPTS=2/' "$T/step-update.sh" > "$T/step-update-short.sh"
 STEP_SCRIPT="$T/step-update-short.sh"
 make_tag @coolwallet/qux@0.1.9 28
 run_wf @coolwallet/qux@0.1.9; check "run 失敗" $? 1
 check "log 顯示推送失敗" "$(grep -c '推送失敗 2 次' "$T/runs/$RUN_N.log")" 1
-STEP_SCRIPT="$T/step-update.sh"; rm "$T/origin.git/hooks/pre-receive"
+check "分支沒有被改動" "$(branch_tip)" "$tip"
+STEP_SCRIPT="$T/step-update.sh"; rm "$T/state/ref_fail"
 
 echo "⑮ 不合法的 ref（例如在 master 上手動觸發）要直接失敗"
 run_wf master; check "run 失敗" $? 1
@@ -283,6 +288,7 @@ check "close 前推的項目有搬過來" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' 
 check "這次的項目也在" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#202)$')" 1
 check "被 close 的 PR 的項目沒有帶過來" "$(grep -c '(#200)' <<< "$c")" 0
 check "分支只領先 master 2 個 commit" "$(branch_ahead)" 2
+check "搬過來的 commit 也有簽章" "$(unsigned)" 0
 check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
 make_tag @coolwallet/bar@4.0.1 203
 run_wf @coolwallet/bar@4.0.1; check "下一個 run 不會卡住" $? 0

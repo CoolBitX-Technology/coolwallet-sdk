@@ -25,6 +25,7 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 本機 commit 只用來算內容，推送時由 API 重建（見 publish_signed），這裡的身分不會出現在分支上
       - name: Configure git
         run: |
           git config --global user.name 'coolwallet team'
@@ -78,6 +79,58 @@ jobs:
                 echo "::warning::無法搬移 $c（$subject），略過"
               fi
             done
+          }
+
+          # master 要求 signed commits，runner 上的 git commit 沒有簽章。所以本機 commit 只用來算內容，
+          # 推送時改用 REST API 在 GitHub 上逐一重建（GitHub 會用 job token 的身分簽章），
+          # 再用 GraphQL updateRefs 一次更新分支：beforeOid 跟 git push --force-with-lease 一樣，
+          # 遠端不是預期的 sha（或預期不存在卻已存在）就整個拒絕。
+          # 注意：建 commit 時不能帶 author / committer，帶了 GitHub 就不會簽章
+          ZERO_OID=0000000000000000000000000000000000000000
+          repo_id=$(gh api -H 'X-Github-Next-Global-ID: 1' "repos/$GITHUB_REPOSITORY" --jq .node_id)
+          api_tmp=$(mktemp -d)
+
+          publish_signed() { # publish_signed <預期的遠端 sha，空字串代表分支必須不存在>
+            local expected="$1" tip="" c parent ptree tree status path mode
+            local -a exclude=("origin/$BASE_BRANCH")
+            [ -n "$expected" ] && exclude+=("$expected")
+            for c in $(git rev-list --reverse HEAD --not "${exclude[@]}"); do
+              if [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -ne 2 ]; then
+                echo "::error::$c 不是只有一個 parent，無法用 API 重建"; return 1
+              fi
+              # 第一個 commit 的 parent 是 master 或遠端分支上的 commit，遠端本來就有
+              parent=${tip:-$(git rev-parse "$c^")}
+              ptree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$parent" --jq .tree.sha) || return 1
+              # 檔案內容可能很大，經由檔案傳給 jq，不放在命令列參數
+              echo '[]' > "$api_tmp/entries.json"
+              while IFS=$'\t' read -r status path; do
+                if [ "$status" = D ]; then
+                  jq --arg p "$path" '. + [{path: $p, mode: "100644", type: "blob", sha: null}]' \
+                    "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
+                else
+                  mode=$(git ls-tree "$c" -- "$path" | cut -d' ' -f1)
+                  git show "$c:$path" > "$api_tmp/content"
+                  jq --arg p "$path" --arg m "$mode" --rawfile body "$api_tmp/content" \
+                    '. + [{path: $p, mode: $m, type: "blob", content: $body}]' \
+                    "$api_tmp/entries.json" > "$api_tmp/next.json" || return 1
+                fi
+                mv "$api_tmp/next.json" "$api_tmp/entries.json"
+              done < <(git diff-tree --no-commit-id --no-renames -r --name-status "$c")
+              tree=$(jq -n --arg bt "$ptree" --slurpfile e "$api_tmp/entries.json" '{base_tree: $bt, tree: $e[0]}' \
+                | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha) || return 1
+              git log -1 --format=%B "$c" > "$api_tmp/message"
+              tip=$(jq -n --rawfile m "$api_tmp/message" --arg t "$tree" --arg p "$parent" \
+                  '{message: $m, tree: $t, parents: [$p]}' \
+                | gh api "repos/$GITHUB_REPOSITORY/git/commits" --input - --jq .sha) || return 1
+            done
+            if [ -z "$tip" ]; then
+              echo "::error::沒有要推送的 commit"; return 1
+            fi
+            jq -n --arg id "$repo_id" --arg name "refs/heads/$CHANGELOG_BRANCH" \
+                --arg b "${expected:-$ZERO_OID}" --arg a "$tip" '{
+                query: "mutation($id: ID!, $u: [RefUpdate!]!) { updateRefs(input: {repositoryId: $id, refUpdates: $u}) { clientMutationId } }",
+                variables: {id: $id, u: [{name: $name, beforeOid: $b, afterOid: $a, force: true}]}}' \
+              | gh api graphql --input - > /dev/null
           }
 
           # 同時推多個 tag（beta-publish 一次可能十幾二十個）會有多個 run 搶著推同一分支，
@@ -155,9 +208,9 @@ jobs:
               git commit -m "docs: update changelog for $TAG_NAME"
             fi
 
-            # lease 綁定剛才看到的遠端 sha（空字串代表分支必須不存在），避免覆蓋別的 run 剛推上去的 commit
-            if git push --force-with-lease="refs/heads/$CHANGELOG_BRANCH:$remote_sha" \
-                origin "HEAD:refs/heads/$CHANGELOG_BRANCH"; then
+            # lease 綁定剛才看到的遠端 sha（空字串代表分支必須不存在），避免覆蓋別的 run 剛推上去的 commit。
+            # 被拒絕時 GitHub 只回籠統的錯誤，跟暫時性錯誤分不出來，一律等一下重做
+            if publish_signed "$remote_sha"; then
               pushed=true
               branch_has_changes=true
               break
