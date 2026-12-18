@@ -44,7 +44,7 @@ cd "$T/seed"
 mkdir -p scripts packages/coin-foo packages/coin-bar packages/coin-qux packages/core
 cp "$REPO/scripts/update_changelog.sh" scripts/
 printf '# Changelog\n\n## 2.0.9\n- old foo (#1)\n' > packages/coin-foo/CHANGELOG.md
-# 模擬 master 現況：舊流程把 core 的 beta 直接寫在 ## 2.1.0 底下
+# 模擬 master 現況：舊流程把 core 的 beta 直接寫在 ## 2.1.0 底下（新流程不回頭修改）
 printf '# Changelog\n\n## 2.1.0\n- feat(core): old beta change (#5)\n\n## 2.0.12\n- fix(core): released (#4)\n' > packages/core/CHANGELOG.md
 touch packages/coin-bar/package.json packages/coin-qux/package.json
 git add -A && git commit -qm init && git push -q origin master
@@ -103,6 +103,7 @@ check() { # check <描述> <實際> <預期>
   else FAIL=$((FAIL + 1)); echo "  ❌ $1（預期 [$3]，實際 [$2]）"; fi
 }
 has()   { grep -qxF -- "$2" <<< "$1" && echo yes || echo no; }
+block() { awk -v h="$2" '$0 == h { on = 1; next } on && /^## / { on = 0 } on' <<< "$1"; } # 某個標題底下的內容
 count() { grep -cxF -- "$2" <<< "$1"; }
 
 # ---------- 情境 ----------
@@ -110,8 +111,8 @@ echo "① 第一個 tag（beta）：建立分支 + 草稿 PR"
 make_tag @coolwallet/foo@2.1.0-beta.0 10
 run_wf @coolwallet/foo@2.1.0-beta.0; check "run 成功" $? 0
 c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
-check "標題是 ## 2.1.0 (beta)" "$(has "$c" '## 2.1.0 (beta)')" yes
-check "沒有誤寫成正式版 ## 2.1.0" "$(has "$c" '## 2.1.0')" no
+check "標題是 tag 的版號 ## 2.1.0-beta.0" "$(has "$c" '## 2.1.0-beta.0')" yes
+check "沒有寫成正式版 ## 2.1.0" "$(has "$c" '## 2.1.0')" no
 check "開了 1 個 PR" "$(own_prs)" 1
 check "PR 是草稿" "$(jq -r '.[0].draft' "$T/state/prs.json")" true
 check "分支上的 commit 都經由 API 建立（有簽章）" "$(unsigned)" 0
@@ -128,13 +129,15 @@ run_wf @coolwallet/foo@2.1.0-beta.0; check "run 成功" $? 0
 check "分支 commit 數不變" "$(branch_ahead)" 2
 check "log 顯示沒有變更" "$(grep -c '沒有變更' "$T/runs/$RUN_N.log")" 1
 
-echo "④ 正式版 tag：beta 標題改成正式版"
+echo "④ 正式版 tag：另開 ## 2.1.0，不回頭修改 beta 區塊"
 make_tag @coolwallet/foo@2.1.0 12
 run_wf @coolwallet/foo@2.1.0; check "run 成功" $? 0
 c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
-check "標題變成 ## 2.1.0" "$(has "$c" '## 2.1.0')" yes
-check "beta 標題已移除" "$(has "$c" '## 2.1.0 (beta)')" no
-check "正式版與 beta 的 PR 都在" "$(grep -c '^- feat: change for @coolwallet/foo@2.1.0' <<< "$c")" 2
+check "新增 ## 2.1.0" "$(has "$c" '## 2.1.0')" yes
+check "## 2.1.0-beta.0 還在" "$(has "$c" '## 2.1.0-beta.0')" yes
+check "正式版項目在 ## 2.1.0 底下" "$(block "$c" '## 2.1.0' | grep -c '(#12)$')" 1
+check "beta 項目仍在 ## 2.1.0-beta.0 底下" "$(block "$c" '## 2.1.0-beta.0' | grep -c '(#10)$')" 1
+check "新區塊在最上面" "$(grep -m1 '^## ' <<< "$c")" '## 2.1.0'
 
 echo "⑤ PR merge 後（分支沒刪）：下個 tag 從 master 重開分支 + 新 PR"
 merge_open_pr
@@ -180,27 +183,31 @@ check "新分支領先 master 3 個 commit" "$(branch_ahead)" 3
 check "只多開 1 個 PR（總共 3 個）" "$(own_prs)" 3
 check "只有 1 個開著" "$(own_open_prs)" 1
 
-echo "⑧ 既有資料：master 的 core 已把 beta 寫成 ## 2.1.0（沒有正式版 tag）"
-make_tag @coolwallet/core@2.1.0-beta.6 20   # 舊流程發的 beta，不跑新 workflow
+echo "⑧ 既有資料：master 的 core 已把 beta 寫成 ## 2.1.0，不回頭修改"
 make_tag @coolwallet/core@2.1.0-beta.7 21
 run_wf @coolwallet/core@2.1.0-beta.7; check "run 成功" $? 0
 c=$(file_on_branch packages/core/CHANGELOG.md)
-check "既有 ## 2.1.0 改回 ## 2.1.0 (beta)" "$(has "$c" '## 2.1.0 (beta)')" yes
-check "沒有殘留 ## 2.1.0" "$(has "$c" '## 2.1.0')" no
-check "舊 beta 項目和新項目在同一區塊" "$(sed -n '/^## 2.1.0 (beta)$/,/^$/p' <<< "$c" | grep -c '^- ')" 2
+check "新增 ## 2.1.0-beta.7 區塊" "$(block "$c" '## 2.1.0-beta.7' | grep -c '(#21)$')" 1
+check "既有 ## 2.1.0 沒被改名" "$(block "$c" '## 2.1.0' | grep -c '(#5)$')" 1
 make_tag @coolwallet/core@2.1.0 22
 run_wf @coolwallet/core@2.1.0; check "正式版 run 成功" $? 0
 c=$(file_on_branch packages/core/CHANGELOG.md)
-check "正式版後只有一個 ## 2.1.0" "$(count "$c" '## 2.1.0')" 1
-check "沒有殘留 (beta)" "$(has "$c" '## 2.1.0 (beta)')" no
+check "只有一個 ## 2.1.0" "$(count "$c" '## 2.1.0')" 1
+check "正式版項目加進既有 ## 2.1.0" "$(block "$c" '## 2.1.0' | grep -c '(#22)$')" 1
+check "## 2.1.0-beta.7 沒被動到" "$(block "$c" '## 2.1.0-beta.7' | grep -c '(#21)$')" 1
 check "## 2.0.12 沒被動到" "$(has "$c" '## 2.0.12')" yes
 
-echo "⑨ 亂序：正式版 tag 已存在後才跑到 beta tag"
-make_tag @coolwallet/core@2.1.0-beta.8 23
-run_wf @coolwallet/core@2.1.0-beta.8; check "run 成功" $? 0
+echo "⑨ 不同版本的區塊可以列同一個 PR（例如 beta.1、beta.2 打在同一個 PR 的 commit 上）"
+make_tag @coolwallet/core@2.2.0-beta.1 23
+make_tag @coolwallet/core@2.2.0-beta.2 24
+echo "- feat: change for @coolwallet/core@2.2.0-beta.1 (#23)" > "$T/state/prmap/$(git -C "$T/seed" rev-parse HEAD)"
+run_wf @coolwallet/core@2.2.0-beta.1; check "beta.1 run 成功" $? 0
+run_wf @coolwallet/core@2.2.0-beta.2; check "beta.2 run 成功" $? 0
 c=$(file_on_branch packages/core/CHANGELOG.md)
-check "寫進 ## 2.1.0，不新增 (beta) 區塊" "$(has "$c" '## 2.1.0 (beta)')" no
-check "項目在 ## 2.1.0 底下" "$(sed -n '/^## 2.1.0$/,/^$/p' <<< "$c" | grep -c '(#23)')" 1
+check "## 2.2.0-beta.1 有 #23" "$(block "$c" '## 2.2.0-beta.1' | grep -c '(#23)$')" 1
+check "## 2.2.0-beta.2 也有 #23" "$(block "$c" '## 2.2.0-beta.2' | grep -c '(#23)$')" 1
+run_wf @coolwallet/core@2.2.0-beta.2; check "重跑 run 成功" $? 0
+check "重跑同一個 tag 不會重複寫入" "$(block "$(file_on_branch packages/core/CHANGELOG.md)" '## 2.2.0-beta.2' | grep -c '(#23)$')" 1
 
 echo "⑩ 查 PR 的 API 失敗：run 要失敗，不能靜默跳過"
 tip=$(branch_tip)
@@ -272,14 +279,14 @@ echo "⑮ 不合法的 ref（例如在 master 上手動觸發）要直接失敗"
 run_wf master; check "run 失敗" $? 1
 check "有錯誤訊息" "$(grep -c '::error::' "$T/runs/$RUN_N.log")" 1
 
-echo "⑯ PR close 的同時有 run 推了新 commit，且依賴被 close 的區塊：從 tag 重新產生，不能卡住"
+echo "⑯ PR close 的同時有 run 推了新 commit：從 tag 重新產生，不帶回被 close 的項目"
 make_tag @coolwallet/foo@4.0.0-beta.0 200
 run_wf @coolwallet/foo@4.0.0-beta.0 >/dev/null
 set_pr_state CLOSED                            # headRefOid 凍結在這裡
 make_tag @coolwallet/foo@4.0.0-beta.1 201
 cd "$T/seed" && git fetch -q origin && git checkout -q -B race "origin/$BR"
-# 模擬在 close 前看到 OPEN 的 run：在被 close 的 PR 才有的區塊裡加項目
-awk '{ print } $0 == "## 4.0.0 (beta)" { print "- feat: change for @coolwallet/foo@4.0.0-beta.1 (#201)" }' \
+# 模擬在 close 前看到 OPEN 的 run：接在被 close 的 PR 的 commit 後面加了新區塊
+awk 'NR == 3 { print "## 4.0.0-beta.1"; print "- feat: change for @coolwallet/foo@4.0.0-beta.1 (#201)"; print "" } { print }' \
   packages/coin-foo/CHANGELOG.md > x && mv x packages/coin-foo/CHANGELOG.md
 git commit -qam "docs: update changelog for @coolwallet/foo@4.0.0-beta.1"
 # 手動改到被 close 的 PR 的項目：沒有 tag 可重新產生，只能略過
@@ -290,8 +297,8 @@ run_wf @coolwallet/foo@4.0.0-beta.2; check "run 成功" $? 0
 check "log 顯示從 tag 重新產生" "$(grep -c '從 @coolwallet/foo@4.0.0-beta.1 重新產生' "$T/runs/$RUN_N.log")" 1
 check "無法重新產生的 commit 有警告" "$(grep -c '::warning::無法搬移' "$T/runs/$RUN_N.log")" 1
 c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
-check "close 前推的項目有搬過來" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#201)$')" 1
-check "這次的項目也在" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#202)$')" 1
+check "close 前推的項目有搬過來" "$(block "$c" '## 4.0.0-beta.1' | grep -c '(#201)$')" 1
+check "這次的項目也在" "$(block "$c" '## 4.0.0-beta.2' | grep -c '(#202)$')" 1
 check "被 close 的 PR 的項目沒有帶過來" "$(grep -c '(#200)' <<< "$c")" 0
 check "分支只領先 master 1 個 commit" "$(branch_ahead)" 1
 check "搬過來的 commit 也有簽章" "$(unsigned)" 0
@@ -305,6 +312,11 @@ printf '%s\n' '- fix: handle \n and \t in memo (#301)' > "$T/state/prmap/$(git -
 make_tag @coolwallet/qux@0.2.1-beta.1 302
 printf '%s\n' '- fix: escape C:\path\to (#302)' > "$T/state/prmap/$(git -C "$T/seed" rev-parse HEAD)"
 run_wf @coolwallet/qux@0.2.1-beta.0; check "新區塊 run 成功" $? 0
+# 模擬區塊已存在（例如重跑前有人先寫了）：走「插進既有區塊」的路徑
+cd "$T/seed" && git fetch -q origin && git checkout -q -B existing "origin/$BR"
+awk 'NR == 3 { print "## 0.2.1-beta.1"; print "- old (#300)"; print "" } { print }' \
+  packages/coin-qux/CHANGELOG.md > x && mv x packages/coin-qux/CHANGELOG.md
+git commit -qam "docs: existing block" && git push -q origin "existing:refs/heads/$BR"
 run_wf @coolwallet/qux@0.2.1-beta.1; check "既有區塊 run 成功" $? 0
 c=$(file_on_branch packages/coin-qux/CHANGELOG.md)
 check "新區塊的標題沒被轉譯" "$(has "$c" '- fix: handle \n and \t in memo (#301)')" yes
