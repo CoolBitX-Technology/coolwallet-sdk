@@ -29,6 +29,8 @@ export type IouTransferPayment = BasePayment & {
   Destination: string;
 };
 
+export type AccountSetPayment = BasePayment;
+
 export type Memo = {
   MemoType?: string;
   MemoData: string;
@@ -81,6 +83,16 @@ export type SignIouTransferType = {
   appPrivateKey: string;
   appId: string;
   iouPayment: IouTransferPayment;
+  addressIndex: number;
+  confirmCB?(): void;
+  authorizedCB?(): void;
+};
+
+export type SignAccountSetType = {
+  transport: Transport;
+  appPrivateKey: string;
+  appId: string;
+  accountSetPayment: AccountSetPayment;
   addressIndex: number;
   confirmCB?(): void;
   authorizedCB?(): void;
