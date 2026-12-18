@@ -52,6 +52,34 @@ jobs:
               --json number,isCrossRepository --jq "$own_prs | .[0].number // empty"
           }
 
+          # 用這次 checkout（tag）裡的 script，跟這份 workflow 同一個版本；
+          # 不然切到沿用的 changelog 分支後，跑到的會是分支建立當時的舊 script
+          changelog_script="$(mktemp -d)/update_changelog.sh"
+          cp scripts/update_changelog.sh "$changelog_script"
+
+          # replay 時把上一個 PR 之後的 commit 搬到 master 上。cherry-pick 套不上時（例如 PR 被 close，
+          # commit 依賴的區塊不在 master），改用 commit message 裡的 tag 重新產生，避免之後每個 run 都卡在衝突
+          replay_commits() { # replay_commits <from> <to>
+            local c subject replay_tag
+            for c in $(git rev-list --reverse "$1..$2"); do
+              if git cherry-pick "$c"; then
+                continue
+              fi
+              git cherry-pick --abort
+              subject=$(git log -1 --format=%s "$c")
+              replay_tag="${subject#docs: update changelog for }"
+              if [ "$replay_tag" != "$subject" ] &&
+                 git fetch -q origin "refs/tags/$replay_tag:refs/tags/$replay_tag"; then
+                echo "🔁 $c 套不上，改用 $replay_tag 重新產生"
+                bash "$changelog_script" "$replay_tag"
+                git add packages/*/CHANGELOG.md
+                git diff --cached --quiet || git commit -q -m "$subject"
+              else
+                echo "::warning::無法搬移 $c（$subject），略過"
+              fi
+            done
+          }
+
           # 同時推多個 tag（beta-publish 一次可能十幾二十個）會有多個 run 搶著推同一分支，
           # 推送失敗就等一下、以最新狀態重做
           MAX_ATTEMPTS=30
@@ -101,12 +129,12 @@ jobs:
               replay)
                 echo "🔁 上一個 PR（$latest_state）之後還有新 commit，從 $BASE_BRANCH 重開並搬過去"
                 git checkout -f -B "$CHANGELOG_BRANCH" "origin/$BASE_BRANCH"
-                git cherry-pick "$latest_oid..$remote_sha"
+                replay_commits "$latest_oid" "$remote_sha"
                 ;;
             esac
             git clean -fd
 
-            bash scripts/update_changelog.sh "$TAG_NAME"
+            bash "$changelog_script" "$TAG_NAME"
 
             git add packages/*/CHANGELOG.md
             if git diff --cached --quiet; then
@@ -114,7 +142,11 @@ jobs:
               case "$mode" in
                 reuse) branch_has_changes=true; break ;; # 分支本身仍有待 merge 的 commit，確保 PR 存在
                 new)   nothing_to_do=true; break ;;
-                replay) ;;                               # 搬過來的 commit 仍要推
+                replay)                                  # 搬過來的 commit 仍要推；全部略過就跟 new 一樣
+                  if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")" ]; then
+                    nothing_to_do=true; break
+                  fi
+                  ;;
               esac
             else
               git commit -m "docs: update changelog for $TAG_NAME"

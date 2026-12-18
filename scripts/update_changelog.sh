@@ -82,18 +82,17 @@ fi
 
 if grep -qxF "$heading" "$changelog_file"; then
     # 版本區塊已存在：插在該區塊第一行
-    awk -v heading="$heading" -v pr_line="$pr_line" '
+    # PR 標題用 ENVIRON 傳：awk -v 會把標題裡的 \n、\t 等字面文字轉譯掉
+    PR_LINE="$pr_line" awk -v heading="$heading" '
         { print }
-        $0 == heading && !inserted { print pr_line; inserted=1 }
+        $0 == heading && !inserted { print ENVIRON["PR_LINE"]; inserted=1 }
     ' "$changelog_file" > "$changelog_file.tmp" && mv "$changelog_file.tmp" "$changelog_file"
     echo "✅ 加入 $heading"
 else
     # 新版本區塊：插在「# Changelog」標題之後
     {
         head -n 2 "$changelog_file"
-        echo "$heading"
-        echo "$pr_line"
-        echo ""
+        printf '%s\n%s\n\n' "$heading" "$pr_line"
         tail -n +3 "$changelog_file"
     } > "$changelog_file.tmp" && mv "$changelog_file.tmp" "$changelog_file"
     echo "✅ 新增 $heading"

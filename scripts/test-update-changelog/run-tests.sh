@@ -261,6 +261,52 @@ echo "⑮ 不合法的 ref（例如在 master 上手動觸發）要直接失敗"
 run_wf master; check "run 失敗" $? 1
 check "有錯誤訊息" "$(grep -c '::error::' "$T/runs/$RUN_N.log")" 1
 
+echo "⑯ PR close 的同時有 run 推了新 commit，且 cherry-pick 會衝突：改用 tag 重新產生，不能卡住"
+make_tag @coolwallet/foo@4.0.0-beta.0 200
+run_wf @coolwallet/foo@4.0.0-beta.0 >/dev/null
+set_pr_state CLOSED                            # headRefOid 凍結在這裡
+make_tag @coolwallet/foo@4.0.0-beta.1 201
+cd "$T/seed" && git fetch -q origin && git checkout -q -B race "origin/$BR"
+# 模擬在 close 前看到 OPEN 的 run：在被 close 的 PR 才有的區塊裡加項目
+awk '{ print } $0 == "## 4.0.0 (beta)" { print "- feat: change for @coolwallet/foo@4.0.0-beta.1 (#201)" }' \
+  packages/coin-foo/CHANGELOG.md > x && mv x packages/coin-foo/CHANGELOG.md
+git commit -qam "docs: update changelog for @coolwallet/foo@4.0.0-beta.1"
+# 手動改到被 close 的 PR 的項目：沒有 tag 可重新產生，只能略過
+sed -i.bak 's/(#200)$/(#200) edited/' packages/coin-foo/CHANGELOG.md && rm packages/coin-foo/CHANGELOG.md.bak
+git commit -qam "docs: manual edit" && git push -q origin "race:refs/heads/$BR"
+make_tag @coolwallet/foo@4.0.0-beta.2 202
+run_wf @coolwallet/foo@4.0.0-beta.2; check "run 成功" $? 0
+check "log 顯示改用 tag 重新產生" "$(grep -c '改用 @coolwallet/foo@4.0.0-beta.1 重新產生' "$T/runs/$RUN_N.log")" 1
+check "無法重新產生的 commit 有警告" "$(grep -c '::warning::無法搬移' "$T/runs/$RUN_N.log")" 1
+c=$(file_on_branch packages/coin-foo/CHANGELOG.md)
+check "close 前推的項目有搬過來" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#201)$')" 1
+check "這次的項目也在" "$(sed -n '/^## 4.0.0 (beta)$/,/^$/p' <<< "$c" | grep -c '(#202)$')" 1
+check "被 close 的 PR 的項目沒有帶過來" "$(grep -c '(#200)' <<< "$c")" 0
+check "分支只領先 master 2 個 commit" "$(branch_ahead)" 2
+check "開了新 PR，只有 1 個開著" "$(own_open_prs)" 1
+make_tag @coolwallet/bar@4.0.1 203
+run_wf @coolwallet/bar@4.0.1; check "下一個 run 不會卡住" $? 0
+
+echo "⑰ PR 標題含反斜線：原樣寫進 changelog"
+make_tag @coolwallet/qux@0.2.1-beta.0 301
+printf '%s\n' '- fix: handle \n and \t in memo (#301)' > "$T/state/prmap/$(git -C "$T/seed" rev-parse HEAD)"
+make_tag @coolwallet/qux@0.2.1-beta.1 302
+printf '%s\n' '- fix: escape C:\path\to (#302)' > "$T/state/prmap/$(git -C "$T/seed" rev-parse HEAD)"
+run_wf @coolwallet/qux@0.2.1-beta.0; check "新區塊 run 成功" $? 0
+run_wf @coolwallet/qux@0.2.1-beta.1; check "既有區塊 run 成功" $? 0
+c=$(file_on_branch packages/coin-qux/CHANGELOG.md)
+check "新區塊的標題沒被轉譯" "$(has "$c" '- fix: handle \n and \t in memo (#301)')" yes
+check "既有區塊的標題沒被轉譯" "$(has "$c" '- fix: escape C:\path\to (#302)')" yes
+
+echo "⑱ 沿用的分支上 script 不同：用的是這次 tag 的 script"
+cd "$T/seed" && git fetch -q origin && git checkout -q -B oldscript "origin/$BR"
+printf '#!/bin/bash\necho "舊 script"; exit 3\n' > scripts/update_changelog.sh
+git commit -qam "chore: old script on branch" && git push -q origin "oldscript:refs/heads/$BR"
+make_tag @coolwallet/bar@4.0.2 304
+run_wf @coolwallet/bar@4.0.2; check "run 成功" $? 0
+check "沒有跑到分支上的舊 script" "$(grep -c '舊 script' "$T/runs/$RUN_N.log")" 0
+check "項目有寫進去" "$(has "$(file_on_branch packages/coin-bar/CHANGELOG.md)" '- feat: change for @coolwallet/bar@4.0.2 (#304)')" yes
+
 echo
 echo "結果：$PASS 通過 / $FAIL 失敗"
 cd "$REPO"
