@@ -16,8 +16,22 @@ const PUBLIC_KEY_HEX_LENGTH = 130;
 const KEY_TYPE = '01';
 const SIGNATURE_DOMAIN = Buffer.from('CW-EPH-1', 'ascii');
 
+// The version is not authenticated, so a card the app has seen at 350 or later must not be allowed back
+// to the old flow just because it now reports less.
+const selectFlow = (transport: Transport, version: number): boolean => {
+  const known = transport.knownSEVersion;
+  if (known !== undefined && known >= PRO_ONE_TIME_KEY_SE_VERSION && version < PRO_ONE_TIME_KEY_SE_VERSION) {
+    throw new SDKError(
+      'usesOneTimeKey',
+      `The card reports SE version ${version}, lower than ${known} seen before. Refusing the old key exchange.`
+    );
+  }
+  return version >= PRO_ONE_TIME_KEY_SE_VERSION;
+};
+
 /**
  * Whether the card takes pairing data and seeds encrypted to a one-time key (Pro SE 350 and later).
+ * Throws when the app has set transport.knownSEVersion to 350 or later and the card reports less.
  * A failed version query throws instead of reading as an old card, so a transport error can never
  * move the caller to the old flow, which encrypts to the card's long-term key.
  * @param {Transport} transport
@@ -28,7 +42,7 @@ const SIGNATURE_DOMAIN = Buffer.from('CW-EPH-1', 'ascii');
 export const usesOneTimeKey = async (transport: Transport, allowCached = false): Promise<boolean> => {
   if (transport.cardType !== CardType.Pro) return false;
   if (allowCached && transport.seVersion !== undefined) {
-    return transport.seVersion >= PRO_ONE_TIME_KEY_SE_VERSION;
+    return selectFlow(transport, transport.seVersion);
   }
   const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
   if (statusCode !== CODE._9000 || !outputData) {
@@ -39,7 +53,7 @@ export const usesOneTimeKey = async (transport: Transport, allowCached = false):
     throw new SDKError(usesOneTimeKey.name, 'Invalid SE version');
   }
   transport.seVersion = version;
-  return version >= PRO_ONE_TIME_KEY_SE_VERSION;
+  return selectFlow(transport, version);
 };
 
 /**

@@ -13,6 +13,11 @@ interface Transport {
   cardType: CardType;
   // Cached by getSEVersion, so each APDU response can pick the error message table without querying the card again.
   seVersion?: number;
+  // Optional, set by the app: the highest SE version it has seen on this card (keep it per card id, from
+  // info.getSEVersion). The card reports its version unauthenticated, so someone on the link could report an
+  // old one to make the SDK fall back to the flow of Pro SE 349 and earlier, which encrypts to the card's
+  // long-term key. With this set, a Pro card known to be at 350 or later is refused when it reports less.
+  knownSEVersion?: number;
   requestAPDUV2?: (apdu: { command: string; data: string }, target: string) => Promise<any>;
 
   request(command: string, packets: string): Promise<string>;
