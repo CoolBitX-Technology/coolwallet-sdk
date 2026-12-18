@@ -1,8 +1,8 @@
 import base58 from 'bs58';
 import { Keypair, PublicKey, SystemProgram, Transaction as Web3Transaction, TransactionMessage } from '@solana/web3.js';
-import { TOKEN_PROGRAM_ID } from '../../config/params';
-import { VersionedMessage } from '../../message';
-import { ScriptArgument, ScriptArgumentParams, ScriptArgumentType } from '../ScriptArgument';
+import { TOKEN_PROGRAM_ID } from '../../src/config/params';
+import { VersionedMessage } from '../../src/message';
+import { ScriptArgument, ScriptArgumentParams, ScriptArgumentType } from '../../src/utils/ScriptArgument';
 
 jest.mock('@coolwallet/core', () => {
   return {

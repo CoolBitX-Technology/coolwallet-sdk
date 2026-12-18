@@ -1,4 +1,4 @@
-import { AddressVersion, ScriptType } from '../../config/types';
+import { AddressVersion, ScriptType } from '../../src/config/types';
 import {
   addressToOutScript,
   decodeAddress,
@@ -6,7 +6,7 @@ import {
   getPubkeyOrScriptHash,
   pubkeyOrScriptHashToPayment,
   toXOnly,
-} from '../address';
+} from '../../src/utils/address';
 
 describe('Test KAS SDK', () => {
   it('Test getAddressByPublicKey with version 0', async () => {
