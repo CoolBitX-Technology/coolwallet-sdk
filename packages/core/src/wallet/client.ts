@@ -7,7 +7,7 @@ import Transport, { CardType } from '../transport';
 import * as crypto from '../crypto/index';
 import { mcu } from '..';
 import { getCommandSignature } from '../setting/auth';
-import { GO_CHANGE_PAIR_PWD_SE_VERSION } from '../info';
+import { GO_CHANGE_PAIR_PWD_SE_VERSION, readSEVersionStrict } from '../info';
 import { getCardOneTimeKey, newAppOneTimeKey, usesOneTimeKey } from './oneTimeKey';
 
 /**
@@ -101,15 +101,7 @@ export const changePairingPassword = async (
   // Like isSigningOnlyFirmware, a failed version query throws instead of reading as version 0,
   // so a transport error is never reported as old firmware.
   const requiredSEVersion = GO_CHANGE_PAIR_PWD_SE_VERSION;
-  const version = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
-  if (version.statusCode !== CODE._9000 || !version.outputData) {
-    throw new APDUError(commands.GET_SE_VERSION, version.statusCode, version.msg);
-  }
-  const seVersion = parseInt(version.outputData, 16);
-  if (Number.isNaN(seVersion)) {
-    throw new SDKError(changePairingPassword.name, `Invalid SE version: ${version.outputData}`);
-  }
-  transport.seVersion = seVersion;
+  const seVersion = await readSEVersionStrict(transport);
   if (seVersion < requiredSEVersion) {
     throw new SDKError(
       changePairingPassword.name,

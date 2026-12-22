@@ -277,3 +277,29 @@ describe('getPublicKeyByPath', () => {
     expect(of('2C')[0].data).toHaveLength(SIGNED_TAIL_HEX);
   });
 });
+
+describe('logging', () => {
+  it.each([350, 349])('logs no command data, nonce or signature on Pro SE %p', async (seVersion) => {
+    const debug = console.debug as jest.Mock;
+    debug.mockClear();
+    const { transport, of } = mockCard({ seVersion });
+    await register(transport, app.publicKey, '123456', 'test', se.publicKey);
+    await setSeed(transport, appId, app.privateKey, seedHex, se.publicKey);
+    await getPairingPassword(transport, appId, app.privateKey);
+    await getPublicKeyByPath(transport, appId, app.privateKey, path);
+
+    const logged = debug.mock.calls
+      .flat()
+      .map((entry) => String(entry))
+      .join('\n')
+      .toLowerCase();
+    const sent = ['58', '10', '2A', '1A', '2C', '98'].flatMap((ins) => of(ins)).filter((apdu) => apdu.data);
+    expect(sent.length).toBeGreaterThanOrEqual(5);
+    sent.forEach((apdu) => {
+      expect(logged).not.toContain(apdu.data.toLowerCase());
+      // the signature at the end of the command, which the signing helper used to log on its own
+      expect(logged).not.toContain(apdu.data.slice(-64).toLowerCase());
+    });
+    expect(logged).not.toContain(nonce);
+  });
+});

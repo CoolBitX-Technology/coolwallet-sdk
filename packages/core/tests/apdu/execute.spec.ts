@@ -1,5 +1,6 @@
 import { CardType, Transport } from '../../src';
-import { executeAPDU } from '../../src/apdu/execute/execute';
+import { commands } from '../../src/apdu/execute/command';
+import { executeAPDU, executeCommand } from '../../src/apdu/execute/execute';
 import { getSEVersion } from '../../src/info';
 import { target } from '../../src/config/param';
 
@@ -167,5 +168,28 @@ describe('executeAPDU isolated', () => {
     const { msg } = await executeAPDU(transport, nextApdu(), target.SE, { isolated: true });
     expect(msg).toBe('appid need registered');
     expect(transport.request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('logging', () => {
+  it.each([
+    ['executeAPDU', (transport: Transport, data: string) => executeAPDU(transport, { ...nextApdu(), data }, target.SE)],
+    [
+      'executeCommand',
+      (transport: Transport, data: string) => executeCommand(transport, commands.SET_SEED, target.SE, data),
+    ],
+  ])('%s logs the length of the data, never the data', async (_name, send) => {
+    const debug = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    try {
+      const transport = mockTransport(CardType.Pro);
+      const secret = 'c0ffee'.repeat(8);
+      await send(transport, secret);
+      const logged = debug.mock.calls.flat().join('\n');
+      expect(logged.toLowerCase()).not.toContain(secret);
+      // executeCommand appends a checksum byte, so the length differs by one.
+      expect(logged).toMatch(/\(not logged, 2[45] bytes\)/);
+    } finally {
+      debug.mockRestore();
+    }
   });
 });
