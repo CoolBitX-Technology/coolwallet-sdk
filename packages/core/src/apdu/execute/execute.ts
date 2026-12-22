@@ -19,8 +19,7 @@ const fetchingSEVersion = new WeakSet<Transport>();
 export interface ExecuteAPDUOptions {
   /**
    * Send this command only: no SE power off before it and no SE version query after it. For secure
-   * channel sessions, where any other command to the card ends the session. Its data is not logged:
-   * the commands of a session can carry keys.
+   * channel sessions, where any other command to the card ends the session.
    */
   isolated?: boolean;
 }
@@ -45,10 +44,11 @@ export const executeAPDU = async (
     throw new SDKError(executeAPDU.name, 'Transport not specified or no connection established.');
   }
 
+  // Command data is never logged: it can carry keys, encrypted secrets and signatures. Only its length is.
   console.debug(`
   {
     command: ${apdu.command}
-    data: ${isolated ? `(not logged, ${apdu.data.length / 2} bytes)` : apdu.data}
+    data: (not logged, ${apdu.data.length / 2} bytes)
   }
   `);
 

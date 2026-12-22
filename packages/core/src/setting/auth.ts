@@ -24,20 +24,16 @@ export const getCommandSignature = async (
   params1: string = '00',
   params2: string = '00'
 ): Promise<string> => {
+  // Nothing here is logged: the nonce, the signed data and the signature are command contents.
   const nonce = await common.getNonce(transport);
-  console.debug('- nonce: ', nonce);
   const P1 = params1 || command.P1;
   const P2 = params2 || command.P2;
   const apduHeader = command.CLA + command.INS + P1 + P2;
   const dataPackets = data || '';
-  console.debug('- dataPackets: ', dataPackets);
   const signatureParams = apduHeader + dataPackets + nonce;
-  console.debug('- signatureParams: ', signatureParams);
   const signature = sign(signatureParams, appPrivateKey).toString('hex');
-  console.debug('- signature: ', signature);
 
   const appIdWithSignature = appId + signature.padStart(144, '0'); // Pad to 72B
-  console.debug('- appIdWithSignature: ' + appIdWithSignature);
   return appIdWithSignature;
 };
 

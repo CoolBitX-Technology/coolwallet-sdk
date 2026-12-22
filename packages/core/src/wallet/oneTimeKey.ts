@@ -5,7 +5,7 @@ import { executeCommand } from '../apdu/execute/execute';
 import { target } from '../config/param';
 import { CODE } from '../config/status/code';
 import { APDUError, SDKError } from '../error/errorHandle';
-import { getCardId, PRO_ONE_TIME_KEY_SE_VERSION } from '../info';
+import { getCardId, PRO_ONE_TIME_KEY_SE_VERSION, readSEVersionStrict } from '../info';
 import Transport, { CardType } from '../transport';
 
 const secp256k1 = new EC('secp256k1');
@@ -44,16 +44,7 @@ export const usesOneTimeKey = async (transport: Transport, allowCached = false):
   if (allowCached && transport.seVersion !== undefined) {
     return selectFlow(transport, transport.seVersion);
   }
-  const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
-  if (statusCode !== CODE._9000 || !outputData) {
-    throw new APDUError(commands.GET_SE_VERSION, statusCode, msg);
-  }
-  const version = parseInt(outputData, 16);
-  if (Number.isNaN(version)) {
-    throw new SDKError(usesOneTimeKey.name, 'Invalid SE version');
-  }
-  transport.seVersion = version;
-  return selectFlow(transport, version);
+  return selectFlow(transport, await readSEVersionStrict(transport));
 };
 
 /**
