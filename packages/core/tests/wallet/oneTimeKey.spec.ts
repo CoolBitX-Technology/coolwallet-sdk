@@ -77,8 +77,19 @@ describe('usesOneTimeKey', () => {
     expect(transport.seVersion).toBe(seVersion);
   });
 
-  it('is false on a Go card without asking the card', async () => {
-    const { transport } = mockTransport({ cardType: CardType.Go, versionResponse: version(350) });
+  it.each([
+    [102, false],
+    [103, false],
+    [104, true],
+    [105, true],
+  ])('reads Go SE %p as %p', async (seVersion, expected) => {
+    const { transport } = mockTransport({ cardType: CardType.Go, versionResponse: version(seVersion) });
+    await expect(usesOneTimeKey(transport)).resolves.toBe(expected);
+    expect(transport.seVersion).toBe(seVersion);
+  });
+
+  it('is false on a card type without the exchange, without asking the card', async () => {
+    const { transport } = mockTransport({ cardType: 'Other' as CardType });
     await expect(usesOneTimeKey(transport)).resolves.toBe(false);
     expect(transport.request).not.toHaveBeenCalled();
   });
@@ -123,10 +134,24 @@ describe('usesOneTimeKey with a version the app has seen before', () => {
     expect(transport.request).not.toHaveBeenCalled();
   });
 
-  it('does not apply to Go cards', async () => {
-    const { transport } = mockTransport({ cardType: CardType.Go });
-    transport.knownSEVersion = 350;
-    await expect(usesOneTimeKey(transport)).resolves.toBe(false);
+  it.each([
+    [104, 103],
+    [105, 102],
+  ])('refuses a Go card seen at %p that now reports %p', async (known, reported) => {
+    const { transport } = mockTransport({ cardType: CardType.Go, versionResponse: version(reported) });
+    transport.knownSEVersion = known;
+    await expect(usesOneTimeKey(transport)).rejects.toThrow(`reports SE version ${reported}, lower than ${known}`);
+  });
+
+  it.each([
+    [104, 104, true],
+    [105, 104, true],
+    [103, 103, false],
+    [103, 104, true],
+  ])('accepts a Go card seen at %p that reports %p', async (known, reported, expected) => {
+    const { transport } = mockTransport({ cardType: CardType.Go, versionResponse: version(reported) });
+    transport.knownSEVersion = known;
+    await expect(usesOneTimeKey(transport)).resolves.toBe(expected);
   });
 });
 
