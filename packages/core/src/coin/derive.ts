@@ -5,7 +5,7 @@ import { newAppOneTimeKey, usesOneTimeKey } from '../wallet/oneTimeKey';
 
 const bip32 = require('bip32');
 
-// Pro SE 350 and later encrypt account keys to the key sent with the last authorization, not to the
+// Pro SE 350 and Go SE 104 and later encrypt account keys to the key sent with the last authorization, not to the
 // pairing key. The matching private key is kept here for reads that do not authorize first.
 const accountKeyDecryptionKeys = new WeakMap<Transport, string>();
 

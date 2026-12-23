@@ -3,7 +3,7 @@ import { ec as EC } from 'elliptic';
 import { CardType, Transport } from '../../src';
 import { getPublicKeyByPath } from '../../src/coin/derive';
 import { ECIESDec, ECIESenc } from '../../src/crypto/encryptions';
-import { getPairingPassword, register } from '../../src/wallet/client';
+import { changePairingPassword, getPairingPassword, register } from '../../src/wallet/client';
 import { setSeed } from '../../src/wallet/secret';
 
 const secp256k1 = new EC('secp256k1');
@@ -31,16 +31,31 @@ const SIGNED_TAIL_HEX = 40 + 144;
 type Sent = { ins: string; p1: string; data: string };
 
 const mockCard = ({
-  seVersion = 350,
+  cardType = CardType.Pro,
+  seVersion = cardType === CardType.Go ? 104 : 350,
   versionResponse,
   signer = se.privateKey,
-}: { seVersion?: number; versionResponse?: string; signer?: string } = {}) => {
+  powerLosses = 0,
+}: {
+  cardType?: CardType;
+  seVersion?: number;
+  versionResponse?: string;
+  signer?: string;
+  // How many times the card loses its one-time key (as on a power loss) before the command that needs it.
+  powerLosses?: number;
+} = {}) => {
   const sent: Sent[] = [];
-  const oneTime = seVersion >= 350;
+  const oneTime = seVersion >= (cardType === CardType.Go ? 104 : 350);
   // The key from the last 802C, which 8098 encrypts to.
   let accountKeyRecipient = app.publicKey;
+  let lossesLeft = powerLosses;
+  const keyLost = () => {
+    if (!oneTime || lossesLeft === 0) return false;
+    lossesLeft -= 1;
+    return true;
+  };
   const transport = {
-    cardType: CardType.Pro,
+    cardType,
     request: jest.fn(async (command: string, packets: string) => {
       // command = pid(00) cmdLen(09) CLA INS P1 P2 ...; packets end with a 1-byte checksum
       const ins = command.slice(6, 8).toUpperCase();
@@ -61,7 +76,11 @@ const mockCard = ({
           return '01' + cardOneTime.publicKey + secp256k1.keyFromPrivate(signer).sign(digest).toDER('hex') + '9000';
         }
         case '10':
-          return appId + '9000';
+          return keyLost() ? '6950' : appId + '9000';
+        case '12':
+        case '2A':
+          if (!signedByApp(ins, data)) return '6904';
+          return keyLost() ? '6950' : '9000';
         case '1A': {
           const recipient = oneTime ? data.slice(0, PUBLIC_KEY_HEX) : app.publicKey;
           if (!signedByApp('1A', data)) return '6904';
@@ -275,6 +294,112 @@ describe('getPublicKeyByPath', () => {
     const { transport, of } = mockCard({ seVersion: 349 });
     await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
     expect(of('2C')[0].data).toHaveLength(SIGNED_TAIL_HEX);
+  });
+});
+
+describe('CoolWallet Go', () => {
+  const go = (options: Parameters<typeof mockCard>[0] = {}) => mockCard({ cardType: CardType.Go, ...options });
+  const newPassword = '87654321';
+
+  it('registers with a one-time key on SE 104', async () => {
+    const { transport, of, order } = go();
+    await expect(register(transport, app.publicKey, '12345678', 'test', se.publicKey)).resolves.toBe(appId);
+    expect(order().indexOf('58')).toBeLessThan(order().indexOf('10'));
+    expect(decrypts(cardOneTime.privateKey, of('10')[0].data)?.slice(0, 8)).toBe('12345678');
+    expect(decrypts(se.privateKey, of('10')[0].data)).toBeUndefined();
+  });
+
+  it('sets the seed with a one-time key on SE 104', async () => {
+    const { transport, of } = go();
+    await setSeed(transport, appId, app.privateKey, seedHex, se.publicKey);
+    const payload = of('2A')[0].data.slice(0, -SIGNED_TAIL_HEX);
+    expect(decrypts(cardOneTime.privateKey, payload)).toBe(seedHex);
+    expect(decrypts(se.privateKey, payload)).toBeUndefined();
+  });
+
+  it('changes the pairing password with a one-time key on SE 104', async () => {
+    const { transport, of, order } = go();
+    await changePairingPassword(transport, appId, app.privateKey, newPassword, se.publicKey);
+    expect(order().indexOf('58')).toBeLessThan(order().indexOf('12'));
+    expect(order().indexOf('54')).toBeLessThan(order().indexOf('12'));
+    const payload = of('12')[0].data.slice(0, -SIGNED_TAIL_HEX);
+    // 65-byte sender key, 20-byte MAC and one AES block: the only length the card accepts
+    expect(payload).toHaveLength(101 * 2);
+    expect(decrypts(cardOneTime.privateKey, payload)).toBe(newPassword);
+    expect(decrypts(se.privateKey, payload)).toBeUndefined();
+  });
+
+  it('reads account keys with a new app key per authorization on SE 104', async () => {
+    const { transport, of } = go();
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    expect(of('2C')[0].data).toHaveLength(PUBLIC_KEY_HEX + SIGNED_TAIL_HEX);
+    expect(of('2C')[0].data.slice(0, PUBLIC_KEY_HEX)).not.toBe(app.publicKey);
+  });
+
+  it('keeps the old flow on SE 103', async () => {
+    const { transport, of } = go({ seVersion: 103 });
+    await register(transport, app.publicKey, '12345678', 'test', se.publicKey);
+    await setSeed(transport, appId, app.privateKey, seedHex, se.publicKey);
+    await changePairingPassword(transport, appId, app.privateKey, newPassword, se.publicKey);
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).resolves.toBe(accountKey);
+    expect(of('58')).toHaveLength(0);
+    expect(decrypts(se.privateKey, of('10')[0].data)?.slice(0, 8)).toBe('12345678');
+    expect(decrypts(se.privateKey, of('2A')[0].data.slice(0, -SIGNED_TAIL_HEX))).toBe(seedHex);
+    expect(decrypts(se.privateKey, of('12')[0].data.slice(0, -SIGNED_TAIL_HEX))).toBe(newPassword);
+    expect(of('2C')[0].data).toHaveLength(SIGNED_TAIL_HEX);
+  });
+
+  it('sends no password when the one-time key is not signed by the card', async () => {
+    const { transport, of } = go({ signer: '55'.repeat(32) });
+    await expect(changePairingPassword(transport, appId, app.privateKey, newPassword, se.publicKey)).rejects.toThrow(
+      'not signed by this card'
+    );
+    expect(of('12')).toHaveLength(0);
+  });
+
+  it('refuses a card seen at 104 that reports 103 before anything is sent', async () => {
+    const { transport, of } = go({ seVersion: 103 });
+    transport.knownSEVersion = 104;
+    await expect(register(transport, app.publicKey, '12345678', 'test', se.publicKey)).rejects.toThrow(
+      'lower than 104'
+    );
+    await expect(setSeed(transport, appId, app.privateKey, seedHex, se.publicKey)).rejects.toThrow('lower than 104');
+    await expect(changePairingPassword(transport, appId, app.privateKey, newPassword, se.publicKey)).rejects.toThrow(
+      'lower than 104'
+    );
+    await expect(getPublicKeyByPath(transport, appId, app.privateKey, path)).rejects.toThrow('lower than 104');
+    ['10', '2A', '12', '2C'].forEach((ins) => expect(of(ins)).toHaveLength(0));
+  });
+});
+
+describe('a card that lost its one-time key (6950)', () => {
+  it('gets a new key and sends register once more', async () => {
+    const { transport, of } = mockCard({ cardType: CardType.Go, powerLosses: 1 });
+    await expect(register(transport, app.publicKey, '12345678', 'test', se.publicKey)).resolves.toBe(appId);
+    expect(of('58')).toHaveLength(2);
+    expect(of('10')).toHaveLength(2);
+    expect(of('58')[0].data).not.toBe(of('58')[1].data);
+  });
+
+  it('signs the second setSeed and changePairPwd again, with a new nonce request', async () => {
+    const seed = mockCard({ cardType: CardType.Go, powerLosses: 1 });
+    await setSeed(seed.transport, appId, app.privateKey, seedHex, se.publicKey);
+    expect(seed.of('58')).toHaveLength(2);
+    expect(seed.of('54')).toHaveLength(2);
+    expect(seed.of('2A')).toHaveLength(2);
+    expect(seed.of('2A')[0].data).not.toBe(seed.of('2A')[1].data);
+
+    const change = mockCard({ cardType: CardType.Go, powerLosses: 1 });
+    await changePairingPassword(change.transport, appId, app.privateKey, '87654321', se.publicKey);
+    expect(change.of('58')).toHaveLength(2);
+    expect(change.of('54')).toHaveLength(2);
+    expect(change.of('12')).toHaveLength(2);
+  });
+
+  it('gives up after one more attempt', async () => {
+    const { transport, of } = mockCard({ powerLosses: 2 });
+    await expect(register(transport, app.publicKey, '123456', 'test', se.publicKey)).rejects.toThrow('6950');
+    expect(of('10')).toHaveLength(2);
   });
 });
 
