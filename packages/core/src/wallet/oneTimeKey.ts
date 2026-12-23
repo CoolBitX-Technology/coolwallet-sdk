@@ -5,7 +5,12 @@ import { executeCommand } from '../apdu/execute/execute';
 import { target } from '../config/param';
 import { CODE } from '../config/status/code';
 import { APDUError, SDKError } from '../error/errorHandle';
-import { getCardId, PRO_ONE_TIME_KEY_SE_VERSION, readSEVersionStrict } from '../info';
+import {
+  getCardId,
+  GO_ONE_TIME_KEY_SE_VERSION,
+  PRO_ONE_TIME_KEY_SE_VERSION,
+  readSEVersionStrict,
+} from '../info';
 import Transport, { CardType } from '../transport';
 
 const secp256k1 = new EC('secp256k1');
@@ -16,22 +21,29 @@ const PUBLIC_KEY_HEX_LENGTH = 130;
 const KEY_TYPE = '01';
 const SIGNATURE_DOMAIN = Buffer.from('CW-EPH-1', 'ascii');
 
-// The version is not authenticated, so a card the app has seen at 350 or later must not be allowed back
-// to the old flow just because it now reports less.
-const selectFlow = (transport: Transport, version: number): boolean => {
+// The first SE version with the one-time key exchange, or undefined for a card type that has none.
+const firstOneTimeKeyVersion = (cardType: CardType): number | undefined => {
+  if (cardType === CardType.Pro) return PRO_ONE_TIME_KEY_SE_VERSION;
+  if (cardType === CardType.Go) return GO_ONE_TIME_KEY_SE_VERSION;
+  return undefined;
+};
+
+// The version is not authenticated, so a card the app has seen at the first one-time key version or later
+// must not be allowed back to the old flow just because it now reports less.
+const selectFlow = (transport: Transport, first: number, version: number): boolean => {
   const known = transport.knownSEVersion;
-  if (known !== undefined && known >= PRO_ONE_TIME_KEY_SE_VERSION && version < PRO_ONE_TIME_KEY_SE_VERSION) {
+  if (known !== undefined && known >= first && version < first) {
     throw new SDKError(
       'usesOneTimeKey',
       `The card reports SE version ${version}, lower than ${known} seen before. Refusing the old key exchange.`
     );
   }
-  return version >= PRO_ONE_TIME_KEY_SE_VERSION;
+  return version >= first;
 };
 
 /**
- * Whether the card takes pairing data and seeds encrypted to a one-time key (Pro SE 350 and later).
- * Throws when the app has set transport.knownSEVersion to 350 or later and the card reports less.
+ * Whether the card takes pairing data and seeds encrypted to a one-time key (Pro SE 350 and Go SE 104,
+ * and later). Throws when the app has set transport.knownSEVersion to such a version and the card reports less.
  * A failed version query throws instead of reading as an old card, so a transport error can never
  * move the caller to the old flow, which encrypts to the card's long-term key.
  * @param {Transport} transport
@@ -40,17 +52,18 @@ const selectFlow = (transport: Transport, version: number): boolean => {
  * @returns {Promise<boolean>}
  */
 export const usesOneTimeKey = async (transport: Transport, allowCached = false): Promise<boolean> => {
-  if (transport.cardType !== CardType.Pro) return false;
+  const first = firstOneTimeKeyVersion(transport.cardType);
+  if (first === undefined) return false;
   if (allowCached && transport.seVersion !== undefined) {
-    return selectFlow(transport, transport.seVersion);
+    return selectFlow(transport, first, transport.seVersion);
   }
-  return selectFlow(transport, await readSEVersionStrict(transport));
+  return selectFlow(transport, first, await readSEVersionStrict(transport));
 };
 
 /**
  * Ask the card for a one-time public key (8058) and check that this card signed it for this request.
- * The key decrypts exactly one register or setSeed and is erased whether that command succeeds or
- * fails, so call this again before every attempt.
+ * The key decrypts exactly one register, setSeed or changePairPwd and is erased whether that command
+ * succeeds or fails, so call this again before every attempt.
  * @param {Transport} transport
  * @param {string} SEPublicKey the card's KEY_SE_TRANS public key, from config.getSEPublicKey
  * @returns {Promise<string>} the one-time public key, 65 bytes uncompressed, in hex
@@ -102,8 +115,32 @@ export const getCardOneTimeKey = async (transport: Transport, SEPublicKey: strin
 };
 
 /**
- * A new key pair for one request to the card. From Pro SE 350 the card encrypts its reply (pairing
- * password, account keys) to this public key instead of the app's pairing key. Use it for one
+ * Send a command whose payload is encrypted for the card. On a card with the one-time key exchange the
+ * payload goes to a new one-time key, otherwise to the card's KEY_SE_TRANS.
+ * The card loses its one-time key when it loses power, which a Go card on phone NFC can do between two
+ * commands; it then answers 6950 without having decrypted anything, and the command is sent once more
+ * with a new key.
+ * @param {Transport} transport
+ * @param {string} SEPublicKey the card's KEY_SE_TRANS public key, from config.getSEPublicKey
+ * @param send builds and sends the command for the given recipient key. It runs again on the retry, so it
+ * must build everything that is good for one attempt only (the encrypted payload, the command signature).
+ * @param {boolean} allowCached see usesOneTimeKey. Only when the caller has just read the version itself.
+ */
+export const sendEncryptedForCard = async <T extends { statusCode: string }>(
+  transport: Transport,
+  SEPublicKey: string,
+  send: (recipientKey: string) => Promise<T>,
+  allowCached = false
+): Promise<T> => {
+  if (!(await usesOneTimeKey(transport, allowCached))) return send(SEPublicKey);
+  const result = await send(await getCardOneTimeKey(transport, SEPublicKey));
+  if (result.statusCode !== CODE._6950) return result;
+  return send(await getCardOneTimeKey(transport, SEPublicKey));
+};
+
+/**
+ * A new key pair for one request to the card. From Pro SE 350 and Go SE 104 the card encrypts its reply
+ * (pairing password, account keys) to this public key instead of the app's pairing key. Use it for one
  * request and drop the private key afterwards.
  * @returns {{ publicKey: string, privateKey: string }} uncompressed public key and 32-byte private key, in hex
  */

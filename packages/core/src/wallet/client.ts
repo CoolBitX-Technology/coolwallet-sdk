@@ -8,7 +8,7 @@ import * as crypto from '../crypto/index';
 import { mcu } from '..';
 import { getCommandSignature } from '../setting/auth';
 import { GO_CHANGE_PAIR_PWD_SE_VERSION, readSEVersionStrict } from '../info';
-import { getCardOneTimeKey, newAppOneTimeKey, usesOneTimeKey } from './oneTimeKey';
+import { newAppOneTimeKey, sendEncryptedForCard, usesOneTimeKey } from './oneTimeKey';
 
 /**
  * @param {Transport} transport
@@ -47,23 +47,15 @@ export const register = async (
   const addedPassword = password.padStart(8, 'F');
 
   const hexNameToUTF = nameToUTF.toString('hex');
-  let data = addedPassword + appPublicKey + hexNameToUTF;
-  let P1 = '00';
-
-  const supportEncryptedRegister = true;
-  if (supportEncryptedRegister) {
-    // Pro SE 350 and later only decrypt with a one-time key, good for this one attempt.
-    const recipientKey = (await usesOneTimeKey(transport))
-      ? await getCardOneTimeKey(transport, SEPublicKey)
-      : SEPublicKey;
-    data = crypto.encryption.ECIESenc(recipientKey, data);
-    P1 = '01';
-  }
+  const data = addedPassword + appPublicKey + hexNameToUTF;
+  // Always the encrypted form (P1 = 01). Pro SE 350 and Go SE 104 and later only decrypt with a one-time key.
   const {
     statusCode,
     outputData: appId,
     msg,
-  } = await executeCommand(transport, commands.REGISTER, target.SE, data, P1);
+  } = await sendEncryptedForCard(transport, SEPublicKey, (recipientKey) =>
+    executeCommand(transport, commands.REGISTER, target.SE, crypto.encryption.ECIESenc(recipientKey, data), '01')
+  );
   if (statusCode === CODE._9000) {
     return appId;
   } else {
@@ -73,6 +65,7 @@ export const register = async (
 
 /**
  * Change the pairing password without the old one. Only CoolWallet Go supports it, from SE 103.
+ * From SE 104 the new password is encrypted to a one-time key of the card instead of its long-term key.
  * The card only checks the command signature, so the caller should verify the user (biometrics or passcode)
  * first. No failure uses up one of the password tries shared with register.
  * @param {Transport} transport
@@ -109,22 +102,30 @@ export const changePairingPassword = async (
     );
   }
 
-  // The password is 4-byte BCD, as in register.
-  const encryptedPassword = crypto.encryption.ECIESenc(SEPublicKey, newPassword);
-  const signature = await getCommandSignature(
+  // Go SE 104 and later only decrypt with a one-time key. The version was read just above.
+  const { statusCode, msg } = await sendEncryptedForCard(
     transport,
-    appId,
-    appPrivKey,
-    commands.CHANGE_PAIR_PWD,
-    encryptedPassword
-  );
-  const { statusCode, msg } = await executeCommand(
-    transport,
-    commands.CHANGE_PAIR_PWD,
-    target.SE,
-    encryptedPassword + signature,
-    undefined,
-    undefined
+    SEPublicKey,
+    async (recipientKey) => {
+      // The password is 4-byte BCD, as in register.
+      const encryptedPassword = crypto.encryption.ECIESenc(recipientKey, newPassword);
+      const signature = await getCommandSignature(
+        transport,
+        appId,
+        appPrivKey,
+        commands.CHANGE_PAIR_PWD,
+        encryptedPassword
+      );
+      return executeCommand(
+        transport,
+        commands.CHANGE_PAIR_PWD,
+        target.SE,
+        encryptedPassword + signature,
+        undefined,
+        undefined
+      );
+    },
+    true
   );
   if (statusCode !== CODE._9000) {
     throw new APDUError(commands.CHANGE_PAIR_PWD, statusCode, msg);
