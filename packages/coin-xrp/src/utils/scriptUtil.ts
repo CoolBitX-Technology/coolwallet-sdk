@@ -279,13 +279,22 @@ const getAccountSetMemoArgument = (memos: types.AccountSetPayment['Memos']): str
       getAccountSetMemoDataArgument(undefined)
     );
   }
+
   if (memos.length === 0) {
     throw new Error('Memos must not be empty.');
   }
+
   if (memos.length > 1) {
     throw new Error('Only one memo is supported at this time.');
   }
+
   const { MemoType, MemoData, MemoFormat } = memos[0].Memo;
+
+  // Without this the card would sign a transaction with no memo, while the returned transaction still carries one.
+  if (MemoData === undefined) {
+    throw new Error('MemoData is required in a memo of AccountSet.');
+  }
+
   return (
     getAccountSetShortMemoFieldArgument('MemoType', MemoType, ACCOUNT_SET_MEMO_TYPE_MAX_LENGTH) +
     getAccountSetShortMemoFieldArgument('MemoFormat', MemoFormat, ACCOUNT_SET_MEMO_FORMAT_MAX_LENGTH) +

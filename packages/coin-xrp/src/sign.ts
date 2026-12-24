@@ -145,10 +145,15 @@ export const signIouTransfer = async (signTxData: types.SignIouTransferType): Pr
 };
 
 const assertAccountSetSupported = async (transport: Transport): Promise<void> => {
+  // Go is not checked: its script firmware was forked from Pro SE 337, so every version reads a 2-byte length.
   if (transport.cardType === CardType.Pro) {
     const seVersion = await info.getSEVersion(transport);
-    if (!(seVersion >= params.ACCOUNT_SET_MIN_PRO_SE_VERSION)) {
-      // getSEVersion can return NaN, which must not pass.
+    if (!(seVersion > 0)) {
+      // getSEVersion returns 0 when the query fails and NaN when the response is not a number.
+      // Neither is a real version, so it must not be reported as old firmware.
+      throw new Error('Failed to read the SE version.');
+    }
+    if (seVersion < params.ACCOUNT_SET_MIN_PRO_SE_VERSION) {
       throw new Error(`AccountSet requires Pro SE version ${params.ACCOUNT_SET_MIN_PRO_SE_VERSION} or above.`);
     }
   }

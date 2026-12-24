@@ -404,9 +404,14 @@ describe('Test XRP SDK', () => {
       );
     });
 
-    it('rejects account set on Pro SE older than 336', async () => {
+    it.each`
+      title                                  | seVersion | error
+      ${'Pro SE older than 336'}             | ${335}    | ${'AccountSet requires Pro SE version 336 or above.'}
+      ${'a failed SE version query'}         | ${0}      | ${'Failed to read the SE version.'}
+      ${'a non-numeric SE version response'} | ${NaN}    | ${'Failed to read the SE version.'}
+    `('rejects account set on $title', async ({ seVersion, error }) => {
       if (cardType !== CardType.Pro) return;
-      const getSEVersion = jest.spyOn(info, 'getSEVersion').mockResolvedValueOnce(335);
+      const getSEVersion = jest.spyOn(info, 'getSEVersion').mockResolvedValueOnce(seVersion);
       const signData = createAccountSetSignData({
         TransactionType: 'AccountSet',
         Sequence: 1,
@@ -414,7 +419,7 @@ describe('Test XRP SDK', () => {
         Fee: '12',
       });
 
-      await expect(xrpSDK.signAccountSet(signData)).rejects.toThrow('AccountSet requires Pro SE version 336 or above.');
+      await expect(xrpSDK.signAccountSet(signData)).rejects.toThrow(error);
       getSEVersion.mockRestore();
     });
 
@@ -474,22 +479,24 @@ describe('Test XRP SDK', () => {
     });
 
     it.each`
-      scenario                        | extraFields                                                                | error
-      ${'Flags'}                      | ${{ Flags: 65536 }}                                                        | ${'Flags and DestinationTag are not supported in AccountSet.'}
-      ${'DestinationTag'}             | ${{ DestinationTag: 1 }}                                                   | ${'Flags and DestinationTag are not supported in AccountSet.'}
-      ${'missing Sequence'}           | ${{ Sequence: undefined }}                                                 | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
-      ${'missing LastLedgerSequence'} | ${{ LastLedgerSequence: undefined }}                                       | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
-      ${'missing Fee'}                | ${{ Fee: undefined }}                                                      | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
-      ${'empty memos'}                | ${{ Memos: [] }}                                                           | ${'Memos must not be empty.'}
-      ${'two memos'}                  | ${{ Memos: [{ Memo: { MemoData: '01' } }, { Memo: { MemoData: '02' } }] }} | ${'Only one memo is supported at this time.'}
-      ${'empty memo data'}            | ${{ Memos: [{ Memo: { MemoData: '' } }] }}                                 | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
-      ${'odd-length memo data'}       | ${{ Memos: [{ Memo: { MemoData: 'abc' } }] }}                              | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
-      ${'memo data over 704 bytes'}   | ${{ Memos: [{ Memo: { MemoData: '61'.repeat(705) } }] }}                   | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
-      ${'empty memo type'}            | ${{ Memos: [{ Memo: { MemoType: '', MemoData: '02' } }] }}                 | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
-      ${'odd-length memo type'}       | ${{ Memos: [{ Memo: { MemoType: 'abc', MemoData: '02' } }] }}              | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
-      ${'memo type over 127 bytes'}   | ${{ Memos: [{ Memo: { MemoType: '74'.repeat(128), MemoData: '02' } }] }}   | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
-      ${'empty memo format'}          | ${{ Memos: [{ Memo: { MemoFormat: '', MemoData: '02' } }] }}               | ${'MemoFormat must be 1 to 127 bytes of hex in AccountSet.'}
-      ${'memo format over 127 bytes'} | ${{ Memos: [{ Memo: { MemoFormat: '66'.repeat(128), MemoData: '02' } }] }} | ${'MemoFormat must be 1 to 127 bytes of hex in AccountSet.'}
+      scenario                           | extraFields                                                                | error
+      ${'Flags'}                         | ${{ Flags: 65536 }}                                                        | ${'Flags and DestinationTag are not supported in AccountSet.'}
+      ${'DestinationTag'}                | ${{ DestinationTag: 1 }}                                                   | ${'Flags and DestinationTag are not supported in AccountSet.'}
+      ${'missing Sequence'}              | ${{ Sequence: undefined }}                                                 | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
+      ${'missing LastLedgerSequence'}    | ${{ LastLedgerSequence: undefined }}                                       | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
+      ${'missing Fee'}                   | ${{ Fee: undefined }}                                                      | ${'Sequence, LastLedgerSequence and Fee are required in AccountSet.'}
+      ${'empty memos'}                   | ${{ Memos: [] }}                                                           | ${'Memos must not be empty.'}
+      ${'two memos'}                     | ${{ Memos: [{ Memo: { MemoData: '01' } }, { Memo: { MemoData: '02' } }] }} | ${'Only one memo is supported at this time.'}
+      ${'empty memo data'}               | ${{ Memos: [{ Memo: { MemoData: '' } }] }}                                 | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
+      ${'odd-length memo data'}          | ${{ Memos: [{ Memo: { MemoData: 'abc' } }] }}                              | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
+      ${'memo data over 704 bytes'}      | ${{ Memos: [{ Memo: { MemoData: '61'.repeat(705) } }] }}                   | ${'MemoData must be 1 to 704 bytes of hex in AccountSet.'}
+      ${'memo type without memo data'}   | ${{ Memos: [{ Memo: { MemoType: '70726F6F66' } }] }}                       | ${'MemoData is required in a memo of AccountSet.'}
+      ${'memo format without memo data'} | ${{ Memos: [{ Memo: { MemoFormat: '746578742F706C61696E' } }] }}           | ${'MemoData is required in a memo of AccountSet.'}
+      ${'empty memo type'}               | ${{ Memos: [{ Memo: { MemoType: '', MemoData: '02' } }] }}                 | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
+      ${'odd-length memo type'}          | ${{ Memos: [{ Memo: { MemoType: 'abc', MemoData: '02' } }] }}              | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
+      ${'memo type over 127 bytes'}      | ${{ Memos: [{ Memo: { MemoType: '74'.repeat(128), MemoData: '02' } }] }}   | ${'MemoType must be 1 to 127 bytes of hex in AccountSet.'}
+      ${'empty memo format'}             | ${{ Memos: [{ Memo: { MemoFormat: '', MemoData: '02' } }] }}               | ${'MemoFormat must be 1 to 127 bytes of hex in AccountSet.'}
+      ${'memo format over 127 bytes'}    | ${{ Memos: [{ Memo: { MemoFormat: '66'.repeat(128), MemoData: '02' } }] }} | ${'MemoFormat must be 1 to 127 bytes of hex in AccountSet.'}
     `('rejects account set with $scenario', async ({ extraFields, error }) => {
       const signData = createAccountSetSignData({
         TransactionType: 'AccountSet',
