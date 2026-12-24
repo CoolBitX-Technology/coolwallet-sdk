@@ -10,24 +10,20 @@ import isNil from 'lodash/isNil';
 import set from 'lodash/set';
 
 /**
- * Get SE Version from CoolWalletS
+ * Get SE Version from CoolWalletS.
+ * A failed query throws instead of reading as version 0, so a transport error is never mistaken for old firmware.
  * @param {Transport} transport
  * @returns {Promise<Number>}
  */
 export const getSEVersion = async (transport: Transport): Promise<number> => {
-  try {
-    const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
-    if (outputData) {
-      const version = parseInt(outputData, 16);
-      // Only a successful, numeric response is cached, so a bad one cannot pick the wrong error table for the session.
-      if (statusCode === CODE._9000 && !Number.isNaN(version)) transport.seVersion = version;
-      return version;
-    } else {
-      throw new APDUError(commands.GET_SE_VERSION, statusCode, msg);
-    }
-  } catch (e) {
-    return 0;
+  const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
+  if (!outputData) {
+    throw new APDUError(commands.GET_SE_VERSION, statusCode, msg);
   }
+  const version = parseInt(outputData, 16);
+  // Only a successful, numeric response is cached, so a bad one cannot pick the wrong error table for the session.
+  if (statusCode === CODE._9000 && !Number.isNaN(version)) transport.seVersion = version;
+  return version;
 };
 
 // Go SE versions are decimal: below 100 = script card, 100 and up = signing-only card (INS 0xA0 signData).
@@ -42,9 +38,9 @@ export const PRO_ONE_TIME_KEY_SE_VERSION = 350;
 export const GO_ONE_TIME_KEY_SE_VERSION = 104;
 
 /**
- * Read the SE version and cache it on the transport. Unlike getSEVersion, a failed query or an answer
- * that is not a number throws instead of reading as version 0, so callers that choose a flow by version
- * never take a transport error for old firmware.
+ * Read the SE version and cache it on the transport. Unlike getSEVersion, a non-9000 status or an answer
+ * that is not a number also throws, so callers that choose a flow by version only ever get a version
+ * the card reported successfully.
  * @param {Transport} transport
  * @returns {Promise<number>}
  */
@@ -64,8 +60,8 @@ export const readSEVersionStrict = async (transport: Transport): Promise<number>
 /**
  * Whether the card is a CoolWallet Go running the signing-only firmware.
  * Pro SE versions are above 100 as well, so the card type must be checked first.
- * Unlike getSEVersion, a failed version query throws instead of reading as version 0,
- * so a transport error is never mistaken for old firmware (which would prompt a needless OTA).
+ * A failed version query throws, so a transport error is never mistaken for old firmware
+ * (which would prompt a needless OTA).
  * @param {Transport} transport
  * @returns {Promise<boolean>}
  */

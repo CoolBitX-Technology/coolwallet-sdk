@@ -100,7 +100,7 @@ describe('executeAPDU error message', () => {
   it('does not overwrite the cached version when getSEVersion fails', async () => {
     const transport = mockTransport(CardType.Pro, ['6D00']);
     transport.seVersion = 347;
-    await expect(getSEVersion(transport)).resolves.toBe(0);
+    await expect(getSEVersion(transport)).rejects.toThrow();
     expect(transport.seVersion).toBe(347);
   });
 

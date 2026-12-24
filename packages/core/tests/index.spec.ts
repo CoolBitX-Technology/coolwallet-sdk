@@ -464,7 +464,6 @@ describe('Change pairing password', () => {
     }
     // changePairPwd (0x12) is Go only; skip on Pro or an older simulator.
     if (cardType !== CardType.Go) return;
-    // getSEVersion reads a failed query as 0, so fail instead of skipping when the version cannot be read.
     const seVersion = await info.getSEVersion(transport);
     if (!seVersion) throw new Error('Failed to read the SE version from the simulator');
     supported = seVersion >= GO_CHANGE_PAIR_PWD_SE_VERSION;
