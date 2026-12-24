@@ -265,55 +265,19 @@ const ACCOUNT_SET_MEMO_TYPE_MAX_LENGTH = 127;
 const ACCOUNT_SET_MEMO_FORMAT_MAX_LENGTH = 127;
 const ACCOUNT_SET_MEMO_DATA_MAX_LENGTH = 704;
 
-// The length (1 byte, 0 means the field is absent) followed by a fixed slot.
-const getAccountSetShortMemoFieldArgument = (name: string, value: string | undefined, maxLength: number): string => {
-  if (value === undefined) {
-    return toHexValue(0, 1) + '00'.repeat(maxLength);
-  }
-  const length = value.length / 2;
-  if (!stringUtil.isEvenLengthHex(value) || length < 1 || length > maxLength) {
-    throw new Error(`${name} must be 1 to ${maxLength} bytes of hex in AccountSet.`);
-  }
-  return toHexValue(length, 1) + value.padEnd(maxLength * 2, '0');
-};
-
 // The script splits MemoData into three parts, matching where the XRPL length prefix changes.
 // Every part before the final one is full.
 const ACCOUNT_SET_MEMO_DATA_PART1_LENGTH = 193;
 const ACCOUNT_SET_MEMO_DATA_PART2_LENGTH = 256;
 
-// memoDataPartsNumber (1 byte): how many parts are used
-// memoDataFinalPartLength (2 bytes): how many bytes of the final part are used
-// memoData (704 bytes, zero-padded)
-const getAccountSetMemoDataArgument = (memoData: string): string => {
-  const length = memoData.length / 2;
-  if (!stringUtil.isEvenLengthHex(memoData) || length < 1 || length > ACCOUNT_SET_MEMO_DATA_MAX_LENGTH) {
-    throw new Error(`MemoData must be 1 to ${ACCOUNT_SET_MEMO_DATA_MAX_LENGTH} bytes of hex in AccountSet.`);
-  }
-  const toArgument = (partsNumber: number, finalPartLength: number): string =>
-    toHexValue(partsNumber, 1) +
-    toHexValue(finalPartLength, 2) +
-    memoData.padEnd(ACCOUNT_SET_MEMO_DATA_MAX_LENGTH * 2, '0');
-
-  if (length < ACCOUNT_SET_MEMO_DATA_PART1_LENGTH) {
-    return toArgument(1, length);
-  }
-  const lengthAfterPart1 = length - ACCOUNT_SET_MEMO_DATA_PART1_LENGTH;
-  if (lengthAfterPart1 < ACCOUNT_SET_MEMO_DATA_PART2_LENGTH) {
-    return toArgument(2, lengthAfterPart1);
-  }
-  return toArgument(3, lengthAfterPart1 - ACCOUNT_SET_MEMO_DATA_PART2_LENGTH);
-};
-
-// memoDataPartsNumber 0 means no memo; the script then ignores every memo slot.
-const ACCOUNT_SET_NO_MEMO_ARGUMENT =
-  '00'.repeat(1 + ACCOUNT_SET_MEMO_TYPE_MAX_LENGTH) +
-  '00'.repeat(1 + ACCOUNT_SET_MEMO_FORMAT_MAX_LENGTH) +
-  '00'.repeat(1 + 2 + ACCOUNT_SET_MEMO_DATA_MAX_LENGTH);
-
 const getAccountSetMemoArgument = (memos: types.AccountSetPayment['Memos']): string => {
   if (!memos) {
-    return ACCOUNT_SET_NO_MEMO_ARGUMENT;
+    // no memo: the script then ignores every memo slot.
+    return (
+      getAccountSetShortMemoFieldArgument('MemoType', undefined, ACCOUNT_SET_MEMO_TYPE_MAX_LENGTH) +
+      getAccountSetShortMemoFieldArgument('MemoFormat', undefined, ACCOUNT_SET_MEMO_FORMAT_MAX_LENGTH) +
+      getAccountSetMemoDataArgument(undefined)
+    );
   }
   if (memos.length === 0) {
     throw new Error('Memos must not be empty.');
@@ -353,3 +317,51 @@ export const getAccountSetArgument = async (
     getAccountSetMemoArgument(payment.Memos);
   return SEPath + argument;
 };
+
+// The length (1 byte, 0 means the field is absent) followed by a fixed slot.
+function getAccountSetShortMemoFieldArgument(name: string, value: string | undefined, maxLength: number): string {
+  if (value === undefined) {
+    return toHexValue(0, 1) + '00'.repeat(maxLength);
+  }
+
+  const length = value.length / 2;
+
+  if (!stringUtil.isEvenLengthHex(value) || length < 1 || length > maxLength) {
+    throw new Error(`${name} must be 1 to ${maxLength} bytes of hex in AccountSet.`);
+  }
+
+  return toHexValue(length, 1) + value.padEnd(maxLength * 2, '0');
+}
+
+// A memo always carries MemoData, so no MemoData means no memo: memoDataPartsNumber is 0
+// and the script skips the whole memo.
+// memoDataPartsNumber (1 byte): how many parts are used
+// memoDataFinalPartLength (2 bytes): how many bytes of the final part are used
+// memoData (704 bytes, zero-padded)
+function getAccountSetMemoDataArgument(memoData: string | undefined): string {
+  if (memoData === undefined) {
+    return toHexValue(0, 1) + toHexValue(0, 2) + '00'.repeat(ACCOUNT_SET_MEMO_DATA_MAX_LENGTH);
+  }
+
+  const length = memoData.length / 2;
+
+  if (!stringUtil.isEvenLengthHex(memoData) || length < 1 || length > ACCOUNT_SET_MEMO_DATA_MAX_LENGTH) {
+    throw new Error(`MemoData must be 1 to ${ACCOUNT_SET_MEMO_DATA_MAX_LENGTH} bytes of hex in AccountSet.`);
+  }
+
+  const toArgument = (partsNumber: number, finalPartLength: number): string =>
+    toHexValue(partsNumber, 1) +
+    toHexValue(finalPartLength, 2) +
+    memoData.padEnd(ACCOUNT_SET_MEMO_DATA_MAX_LENGTH * 2, '0');
+
+  if (length < ACCOUNT_SET_MEMO_DATA_PART1_LENGTH) {
+    return toArgument(1, length); // parts number: 1
+  }
+
+  const lengthAfterPart1 = length - ACCOUNT_SET_MEMO_DATA_PART1_LENGTH;
+  if (lengthAfterPart1 < ACCOUNT_SET_MEMO_DATA_PART2_LENGTH) {
+    return toArgument(2, lengthAfterPart1); // parts number: 2
+  }
+
+  return toArgument(3, lengthAfterPart1 - ACCOUNT_SET_MEMO_DATA_PART2_LENGTH); // parts number: 3
+}
