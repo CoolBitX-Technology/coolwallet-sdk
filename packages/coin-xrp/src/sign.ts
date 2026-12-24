@@ -1,4 +1,4 @@
-import { tx } from '@coolwallet/core';
+import { CardType, info, Transport, tx } from '@coolwallet/core';
 import * as scriptUtil from './utils/scriptUtil';
 import * as txUtil from './utils/tracsactionUtil';
 import * as types from './config/types';
@@ -144,11 +144,24 @@ export const signIouTransfer = async (signTxData: types.SignIouTransferType): Pr
   return txUtil.generateIouTransferRawTx(signature.toString('hex'), iouPayment);
 };
 
+const assertAccountSetSupported = async (transport: Transport): Promise<void> => {
+  if (transport.cardType === CardType.Pro) {
+    const seVersion = await info.getSEVersion(transport);
+    if (!(seVersion >= params.ACCOUNT_SET_MIN_PRO_SE_VERSION)) {
+      // getSEVersion can return NaN, which must not pass.
+      throw new Error(`AccountSet requires Pro SE version ${params.ACCOUNT_SET_MIN_PRO_SE_VERSION} or above.`);
+    }
+  }
+};
+
 export const signAccountSet = async (
   signTxData: types.SignAccountSetType,
   accountSetPayment: types.AccountSetPayment
 ): Promise<string> => {
   const { transport, appPrivateKey, appId, addressIndex, confirmCB, authorizedCB } = signTxData;
+
+  await assertAccountSetSupported(transport);
+
   const script = params.ACCOUNT_SET.script + params.ACCOUNT_SET.signature;
   const argument = await scriptUtil.getAccountSetArgument(addressIndex, accountSetPayment);
 

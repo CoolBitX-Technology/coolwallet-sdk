@@ -97,3 +97,7 @@ export function getIouTransferScript(isRlusd: boolean) {
 export const R_B58_DICT = 'rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz';
 
 export const COIN_TYPE = '80000090';
+
+// Pro firmware before 336 reads only the first byte of a 2-byte length,
+// so the card would sign a memo that is cut short instead of rejecting it.
+export const ACCOUNT_SET_MIN_PRO_SE_VERSION = 336;
