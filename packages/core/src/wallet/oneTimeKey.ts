@@ -28,8 +28,8 @@ const firstOneTimeKeyVersion = (cardType: CardType): number | undefined => {
   return undefined;
 };
 
-// The version is not authenticated, so a card the app has seen at the first one-time key version or later
-// must not be allowed back to the old flow just because it now reports less.
+// A card the app has seen at the first one-time key version or later stays on the one-time key flow: it is
+// refused when it reports less.
 const selectFlow = (transport: Transport, first: number, version: number): boolean => {
   const known = transport.knownSEVersion;
   if (known !== undefined && known >= first && version < first) {
@@ -45,10 +45,10 @@ const selectFlow = (transport: Transport, first: number, version: number): boole
  * Whether the card takes pairing data and seeds encrypted to a one-time key (Pro SE 350 and Go SE 104,
  * and later). Throws when the app has set transport.knownSEVersion to such a version and the card reports less.
  * A failed version query throws instead of reading as an old card, so a transport error can never
- * move the caller to the old flow, which encrypts to the card's long-term key.
+ * move the caller to the old flow.
  * @param {Transport} transport
  * @param {boolean} allowCached use the version already read on this transport instead of asking the card again.
- * Only for commands that carry no secret to the card: a stale answer then fails the command but exposes nothing.
+ * Only for commands that carry no secret to the card: a stale answer then only fails the command.
  * @returns {Promise<boolean>}
  */
 export const usesOneTimeKey = async (transport: Transport, allowCached = false): Promise<boolean> => {
@@ -62,8 +62,8 @@ export const usesOneTimeKey = async (transport: Transport, allowCached = false):
 
 /**
  * Ask the card for a one-time public key (8058) and check that this card signed it for this request.
- * The key decrypts exactly one register, setSeed or changePairPwd and is erased whether that command
- * succeeds or fails, so call this again before every attempt.
+ * The key is good for one register, setSeed or changePairPwd: the card erases it when it tries to decrypt,
+ * whether that succeeds or fails, so call this again before every attempt.
  * @param {Transport} transport
  * @param {string} SEPublicKey the card's KEY_SE_TRANS public key, from config.getSEPublicKey
  * @returns {Promise<string>} the one-time public key, 65 bytes uncompressed, in hex
