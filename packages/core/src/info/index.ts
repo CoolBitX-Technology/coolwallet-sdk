@@ -36,6 +36,31 @@ export const GO_SIGNING_ONLY_SE_VERSION = 100;
 // changePairPwd (0x12) is supported from Go SE 103. Pro does not support it.
 export const GO_CHANGE_PAIR_PWD_SE_VERSION = 103;
 
+// From these versions the card only takes pairing data, seeds and a new pairing password encrypted to a
+// one-time key (8058), and encrypts account keys to a key the app sends with the authorization.
+export const PRO_ONE_TIME_KEY_SE_VERSION = 350;
+export const GO_ONE_TIME_KEY_SE_VERSION = 104;
+
+/**
+ * Read the SE version and cache it on the transport. Unlike getSEVersion, a failed query or an answer
+ * that is not a number throws instead of reading as version 0, so callers that choose a flow by version
+ * never take a transport error for old firmware.
+ * @param {Transport} transport
+ * @returns {Promise<number>}
+ */
+export const readSEVersionStrict = async (transport: Transport): Promise<number> => {
+  const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
+  if (statusCode !== CODE._9000 || !outputData) {
+    throw new APDUError(commands.GET_SE_VERSION, statusCode, msg);
+  }
+  const version = parseInt(outputData, 16);
+  if (Number.isNaN(version)) {
+    throw new SDKError(readSEVersionStrict.name, `Invalid SE version: ${outputData}`);
+  }
+  transport.seVersion = version;
+  return version;
+};
+
 /**
  * Whether the card is a CoolWallet Go running the signing-only firmware.
  * Pro SE versions are above 100 as well, so the card type must be checked first.
@@ -46,13 +71,7 @@ export const GO_CHANGE_PAIR_PWD_SE_VERSION = 103;
  */
 export const isSigningOnlyFirmware = async (transport: Transport): Promise<boolean> => {
   if (transport.cardType !== CardType.Go) return false;
-  const { outputData, statusCode, msg } = await executeCommand(transport, commands.GET_SE_VERSION, target.SE);
-  if (statusCode !== CODE._9000 || !outputData) {
-    throw new APDUError(commands.GET_SE_VERSION, statusCode, msg);
-  }
-  const version = parseInt(outputData, 16);
-  if (!Number.isNaN(version)) transport.seVersion = version;
-  return version >= GO_SIGNING_ONLY_SE_VERSION;
+  return (await readSEVersionStrict(transport)) >= GO_SIGNING_ONLY_SE_VERSION;
 };
 
 /**

@@ -1,6 +1,6 @@
 import BigNumber from 'bignumber.js';
 import { Inputs, Transaction } from '@mysten/sui/transactions';
-import { getCoinTransferArguments, getSmartContractArguments, getTokenTransferArguments } from '../scriptUtil';
+import { getCoinTransferArguments, getSmartContractArguments, getTokenTransferArguments } from '../../src/utils/scriptUtil';
 import { coinFeeInfo, tokenFeeInfo, tokenFeeInfoWith10CoinObjects } from './testData';
 import { messageWithIntent } from '@mysten/sui/cryptography';
 import { addressBalanceToAddress, addressBalanceTransactions } from './addressBalanceTestData';
