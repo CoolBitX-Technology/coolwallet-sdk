@@ -27,6 +27,8 @@ export function printSummary(createdFor: string[], unresolvedCount: number): voi
       `${unresolvedCount} package(s) need fixing. Re-run with --apply <package...> shortly before releasing them.`
     );
   }
+  console.log('OK means the settings match. npm does not report whether a trusted publisher has expired,');
+  console.log('so check its status on npmjs.com before a release. Delete an expired one there, then use --apply.');
 }
 
 function printStatusLine(label: string, text: string): void {

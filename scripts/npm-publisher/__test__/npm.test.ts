@@ -1,4 +1,4 @@
-import { classifyTrustConfigs, parseTrustListOutput } from '../npm';
+import { classifyTrustConfigs, isNpmVersionSupported, parseTrustListOutput } from '../npm';
 import type { ExpectedPublisher, TrustConfig } from '../npm';
 
 const expected: ExpectedPublisher = {
@@ -77,6 +77,32 @@ describe('classifyTrustConfigs', () => {
       const configs = [expectedConfig, configWithoutEnvironment];
 
       expect(classifyTrustConfigs(configs, expected)).toEqual({ kind: 'extra', staleIds: ['no-environment-id'] });
+    });
+  });
+});
+
+describe('isNpmVersionSupported', () => {
+  describe('npm reports the permissions of a trusted publisher', () => {
+    it.each`
+      npmVersion
+      ${'11.15.0'}
+      ${'11.21.3'}
+      ${'12.0.0'}
+    `('returns true if npmVersion=$npmVersion', ({ npmVersion }) => {
+      expect(isNpmVersionSupported(npmVersion)).toBe(true);
+    });
+  });
+
+  describe('npm is too old, or its version cannot be read', () => {
+    it.each`
+      npmVersion
+      ${'11.14.1'}
+      ${'11.10.0'}
+      ${'10.9.2'}
+      ${'8.11.0'}
+      ${''}
+    `('returns false if npmVersion=$npmVersion', ({ npmVersion }) => {
+      expect(isNpmVersionSupported(npmVersion)).toBe(false);
     });
   });
 });

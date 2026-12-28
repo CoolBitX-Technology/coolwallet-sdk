@@ -10,6 +10,7 @@
  */
 import { parseArguments } from './argument';
 import {
+  assertNpmVersionIsSupported,
   classifyTrustConfigs,
   fixTrustedPublisher,
   isOnRegistry,
@@ -30,6 +31,7 @@ const EXPECTED_PUBLISHER: ExpectedPublisher = {
 async function main(): Promise<void> {
   const { apply, packageNames } = parseArguments(process.argv.slice(2), listPublishedPackages());
 
+  assertNpmVersionIsSupported();
   logInWithThrowawaySession();
 
   const createdFor: string[] = [];

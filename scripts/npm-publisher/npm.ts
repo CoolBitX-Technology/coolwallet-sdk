@@ -37,6 +37,10 @@ export type TrustStatus =
 
 const REGISTRY = 'https://registry.npmjs.org/';
 
+// Older versions leave permissions out of `npm trust list` and have no --allow-publish, so a
+// correct publisher would look stale, get revoked, and could not be created again.
+const MINIMUM_NPM_VERSION = { major: 11, minor: 15 };
+
 // npm's suggested pause between trust calls, to stay under its rate limit.
 const CALL_INTERVAL_MS = 2000;
 const LOGOUT_ATTEMPTS = 3;
@@ -46,6 +50,20 @@ const NOT_FOUND_ERROR_CODE = 'E404';
 const SIGNAL_EXIT_CODES: Record<string, number> = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
 const PUBLISH_PERMISSION = 'createPackage';
 const SKIP_2FA_CHECKBOX = '"Do not challenge npm publish, npm trust operations ... for the next 5 minutes"';
+
+export function assertNpmVersionIsSupported(): void {
+  const npmVersion = captureNpm(['--version']).stdout.trim();
+  if (isNpmVersionSupported(npmVersion)) return;
+
+  const minimumVersion = `${MINIMUM_NPM_VERSION.major}.${MINIMUM_NPM_VERSION.minor}.0`;
+  throw new Error(`npm >= ${minimumVersion} is required, found ${npmVersion || 'none'}`);
+}
+
+export function isNpmVersionSupported(npmVersion: string): boolean {
+  const [major, minor] = npmVersion.split('.').map(Number);
+  if (major !== MINIMUM_NPM_VERSION.major) return major > MINIMUM_NPM_VERSION.major;
+  return minor >= MINIMUM_NPM_VERSION.minor;
+}
 
 /**
  * Logs in through a throwaway npmrc so the session never touches the developer's own login,
@@ -94,8 +112,9 @@ export async function readTrustConfigs(packageName: string): Promise<TrustConfig
   // With --json npm prints the error as JSON on stdout, so the exit code is the only way to
   // tell a failed call from a list of configurations.
   if (!listResult.succeeded) {
+    const errorCode = readNpmErrorCode(listResult.stdout) ?? 'unknown error';
     throw new Error(
-      `npm still asks for 2FA on ${packageName}. Run again and tick ${SKIP_2FA_CHECKBOX} on the second authentication page.`
+      `npm trust list ${packageName} failed (${errorCode}). If npm still asks for 2FA, run again and tick ${SKIP_2FA_CHECKBOX} on the second authentication page.`
     );
   }
   return parseTrustListOutput(listResult.stdout);
@@ -132,25 +151,36 @@ export async function fixTrustedPublisher(
     await pauseBetweenCalls();
   }
 
-  // The expected configuration is already there and stays validated.
+  // The expected configuration is already there, and recreating it would restart the 2-day window.
   if (trustStatus.kind === 'extra') return false;
 
-  runNpm([
-    'trust',
-    'github',
-    packageName,
-    '--file',
-    expected.workflowFile,
-    '--repository',
-    expected.repository,
-    '--environment',
-    expected.environment,
-    '--allow-publish',
-    '--allow-stage-publish',
-    '--yes',
-  ]);
+  createTrustedPublisher(packageName, expected);
   await pauseBetweenCalls();
   return true;
+}
+
+function createTrustedPublisher(packageName: string, expected: ExpectedPublisher): void {
+  try {
+    runNpm([
+      'trust',
+      'github',
+      packageName,
+      '--file',
+      expected.workflowFile,
+      '--repository',
+      expected.repository,
+      '--environment',
+      expected.environment,
+      '--allow-publish',
+      '--allow-stage-publish',
+      '--yes',
+    ]);
+  } catch {
+    // Any stale configuration is already revoked by now, so CI cannot publish this package.
+    throw new Error(
+      `Could not create the trusted publisher of ${packageName}, which has none now. Re-run with --apply ${packageName}.`
+    );
+  }
 }
 
 /**
