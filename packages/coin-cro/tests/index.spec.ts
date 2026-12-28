@@ -2,7 +2,8 @@ import { CardType, Transport } from '@coolwallet/core';
 import { initialize, getTxDetail, DisplayBuilder } from '@coolwallet/testing-library';
 import { createTransport } from '@coolwallet/transport-jre-http';
 import CRO, { TX_TYPE } from '../src';
-import { CHAIN_ID, SignMsgSendType } from '../src/config/types';
+import { CHAIN_ID, SignDataType, SignMsgSendType } from '../src/config/types';
+import { verifySignedTx } from './signDoc';
 
 type PromiseValue<T> = T extends Promise<infer V> ? V : never;
 
@@ -72,5 +73,51 @@ describe('Test CRO SDK', () => {
         expect(txDetail).toEqual(expectedTxDetail.toLowerCase());
       }
     });
+  });
+
+  describe('Sign Tx with uint64 account number', () => {
+    const delegatorAddress = 'cro1y2lk8ex0geseke743t7snntkw9aql090x8p4d6';
+    const validatorAddress = 'crocncl1m4zry9a6kw8t3jw9ax489pu6cxpx09l9x0xkng';
+
+    const signAndVerify = async (txType: TX_TYPE, accountNumber: string) => {
+      const common = {
+        chainId: CHAIN_ID.CRO,
+        feeAmount: 39700,
+        gas: 151355,
+        accountNumber,
+        sequence: '8',
+        memo: 'test',
+      };
+      const transaction =
+        txType === TX_TYPE.SEND
+          ? {
+              ...common,
+              fromAddress: delegatorAddress,
+              toAddress: 'cro18wd8aj4pw099szfc8zpkmq9mxfu3ymmy9dqk3n',
+              amount: 1000000,
+            }
+          : { ...common, delegatorAddress, validatorAddress, amount: 1000000 };
+      const { appPrivateKey, appId } = props;
+      const signData = { transport, appPrivateKey, appId, addressIndex: 0, transaction, txType } as SignDataType;
+
+      const signedTx = await croSDK.signTransaction(signData);
+      const publicKey = await croSDK.getPublicKey(transport, appPrivateKey, appId, 0);
+      return verifySignedTx(signedTx, publicKey, accountNumber);
+    };
+
+    // 667974 is below 2^53 and guards the SignDoc rebuilt by verifySignedTx.
+    it.each(['667974', '9223372036854788153', '14541275249009342428', '18446744073709551615'])(
+      'MsgSend signature is valid for account number %s',
+      async (accountNumber) => {
+        expect(await signAndVerify(TX_TYPE.SEND, accountNumber)).toBe(true);
+      }
+    );
+
+    it.each([TX_TYPE.DELEGATE, TX_TYPE.UNDELEGATE, TX_TYPE.WITHDRAW])(
+      '%s signature is valid for account number 14541275249009342428',
+      async (txType) => {
+        expect(await signAndVerify(txType, '14541275249009342428')).toBe(true);
+      }
+    );
   });
 });
