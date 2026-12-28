@@ -8,7 +8,7 @@ export function getCroSendArgement(publicKey: string, croData: types.MsgSend, ad
     const amount = croData.amount.toString(16).padStart(16, '0');
     const feeAmount = croData.feeAmount.toString(16).padStart(16, '0');
     const gas = croData.gas.toString(16).padStart(16, '0');
-    const accountNumber = parseInt(croData.accountNumber).toString(16).padStart(16, '0');
+    const accountNumber = BigInt(croData.accountNumber).toString(16).padStart(16, '0');
     const sequence = parseInt(croData.sequence).toString(16).padStart(16, '0');
     const memo = Buffer.from(croData.memo, 'ascii').toString('hex');
 
@@ -32,7 +32,7 @@ export function getCroSendArgement(publicKey: string, croData: types.MsgSend, ad
     const amount = croData.amount.toString(16).padStart(16, '0');
     const feeAmount = croData.feeAmount.toString(16).padStart(16, '0');
     const gas = croData.gas.toString(16).padStart(16, '0');
-    const accountNumber = parseInt(croData.accountNumber).toString(16).padStart(16, '0');
+    const accountNumber = BigInt(croData.accountNumber).toString(16).padStart(16, '0');
     const sequence = parseInt(croData.sequence).toString(16).padStart(16, '0');
     const memo = Buffer.from(croData.memo, 'ascii').toString('hex');
   
@@ -50,7 +50,7 @@ export function getCroWithdrawArgement(publicKey: string, croData: types.MsgWith
     const validatorAddress = Buffer.from(croData.validatorAddress, 'ascii').toString('hex').padStart(128, '0');
     const feeAmount = croData.feeAmount.toString(16).padStart(16, '0');
     const gas = croData.gas.toString(16).padStart(16, '0');
-    const accountNumber = parseInt(croData.accountNumber).toString(16).padStart(16, '0');
+    const accountNumber = BigInt(croData.accountNumber).toString(16).padStart(16, '0');
     const sequence = parseInt(croData.sequence).toString(16).padStart(16, '0');
     const memo = Buffer.from(croData.memo, 'ascii').toString('hex');
   
