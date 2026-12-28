@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2.0.1
+- 🐛 [CW-30163] fix(cro): 支援 uint64 account number，避免 Cronos POS v9 新帳戶簽章失敗 (#1258)
 - fix(cro,trx): 修正 npm publish 失敗問題 (#1191)
 
 
