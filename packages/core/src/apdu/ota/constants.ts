@@ -1,7 +1,7 @@
 import { CardType } from '../../transport';
 
-const SE_UPDATE_VER_PRO = 349;
-const SE_UPDATE_VER_GO = 103;
+const SE_UPDATE_VER_PRO = 350;
+const SE_UPDATE_VER_GO = 104;
 
 const CHALLENGE_URL_V2 = 'https://vas.wallet.cbx.io/ota/api/challenge';
 const CRYPTOGRAM_URL_V2 = 'https://vas.wallet.cbx.io/ota/api/cryptogram';
