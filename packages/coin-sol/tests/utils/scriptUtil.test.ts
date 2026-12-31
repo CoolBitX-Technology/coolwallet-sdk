@@ -1,5 +1,5 @@
-import { TOKEN_PROGRAM_ID } from '../../config/params';
-import { Transaction } from '../Transaction';
+import { TOKEN_PROGRAM_ID } from '../../src/config/params';
+import { Transaction } from '../../src/utils/Transaction';
 import {
   compileAssociateTokenAccount,
   compileDelegateAndCreateAccountWithSeed,
@@ -7,7 +7,7 @@ import {
   compileStakingWithdraw,
   compileTransferTransaction,
   compileUndelegate,
-} from '../rawTransaction';
+} from '../../src/utils/rawTransaction';
 import {
   getCreateAndTransferSPLToken,
   getDelegateAndCreateAccountArguments,
@@ -18,8 +18,8 @@ import {
   getTransferArguments,
   getUndelegateArguments,
   getWithdrawArguments,
-} from '../scriptUtil';
-import { VersionedTransaction } from '../versionedTransaction';
+} from '../../src/utils/scriptUtil';
+import { VersionedTransaction } from '../../src/utils/versionedTransaction';
 
 jest.mock('@coolwallet/core', () => {
   return {

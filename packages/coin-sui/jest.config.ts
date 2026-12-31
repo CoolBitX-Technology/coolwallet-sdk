@@ -6,8 +6,7 @@ const config: Config.InitialOptions = {
   automock: false,
   testMatch: [
     '**/coin-sui/tests/index.spec.(js|ts)',
-    '**/coin-sui/tests/*.test.(js|ts)',
-    '**/coin-sui/src/**/__tests__/*.test.(js|ts)',
+    '**/coin-sui/tests/**/*.test.(js|ts)',
   ],
   setupFilesAfterEnv: ['../../jest.setup.js'],
   moduleNameMapper: {
