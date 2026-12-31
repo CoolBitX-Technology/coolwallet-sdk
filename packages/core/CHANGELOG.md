@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0-beta.7
+- ✨ [CW-29850] feat(core): support the one-time key exchange of Pro SE 350 and Go SE 104 (#1253)
+
 ## 2.1.0
 - ✨ [CW-21301] feat(core): add changePairingPassword for CoolWallet Go (#1239)
 - ✨ [CW-29563] feat(core): pick SE error messages by card version (#1236)
